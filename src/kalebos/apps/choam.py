@@ -70,7 +70,7 @@ class App(NativeApp):
                 f"homepage: {keep.get('Homepage', '-')}", f"state:    {'installed' if 'installed' in st and 'not-' not in st else 'not installed'}", '', long]
         return Card(pkg, '\n'.join(body).strip())
 
-    def depends(self, pkg, reverse=False):
+    def deps(self, pkg, reverse=False):
         pkg = need_name(pkg)
         code, out = run_args(['apt-cache', 'rdepends' if reverse else 'depends', '--no-recommends', '--no-suggests', pkg], 20)
         if code != 0:
@@ -183,7 +183,7 @@ class App(NativeApp):
     def api(self):
         return {'search': Builtin('search', lambda q: [l for l in run_args(['apt-cache', 'search', str(q)], 20)[1].splitlines()][:25]),
                 'install': Builtin('install', self.install), 'remove': Builtin('remove', self.remove),
-                'inspect': Builtin('inspect', lambda p: self.inspect(p)), 'depends': Builtin('depends', lambda p: self.depends(p)),
+                'inspect': Builtin('inspect', lambda p: self.inspect(p)), 'depends': Builtin('depends', lambda p: self.deps(p)),
                 'verify': Builtin('verify', lambda p: self.verify(p)), 'history': Prop(self.history), 'progress': Prop(self.progress),
                 'rollback': Prop(lambda: __import__('kalebos.pkgs', fromlist=['x']) and self.session.interp.globals.vars['Pkgs'].members['restore'] if False else self.session._pkg_compute())}
 
@@ -192,8 +192,8 @@ class App(NativeApp):
             (['choam', 'marketplace', 'software store'], 'choam - the software marketplace', lambda: Card('CHOAM', 'APT-backed software marketplace.\n\n  choam search editor\n  choam info htop\n  choam needs htop      choam needed by libc6\n  choam install htop    choam remove htop\n  choam progress        choam history       choam rollback\n  choam verify bash     choam repos\n  software in games')),
             (['choam search {q}', 'find software for {q}'], 'choam search <words> - search Debian', self.search),
             (['choam info {pkg}', 'choam inspect {pkg}'], 'choam info <package> - metadata', self.inspect),
-            (['choam needs {pkg}', 'choam depends {pkg}'], 'choam needs <package> - dependencies', self.depends),
-            (['choam needed by {pkg}'], 'choam needed by <package> - what depends on it', lambda p: self.depends(p, True)),
+            (['choam needs {pkg}', 'choam depends {pkg}'], 'choam needs <package> - dependencies', self.deps),
+            (['choam needed by {pkg}'], 'choam needed by <package> - what depends on it', lambda p: self.deps(p, True)),
             (['choam install {pkgs}'], 'choam install <packages>', self.install),
             (['choam remove {pkgs}'], 'choam remove <packages>', self.remove),
             (['choam progress'], 'choam progress - running software jobs', self.progress),
