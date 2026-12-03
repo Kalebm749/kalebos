@@ -15,6 +15,7 @@ rm -rf config/includes.chroot/usr/lib/kalebos
 mkdir -p config/includes.chroot/usr/lib/kalebos
 cp -a "$ROOT/src/kaleb" "$ROOT/src/kalebos" config/includes.chroot/usr/lib/kalebos/
 find config/includes.chroot/usr/lib/kalebos -name __pycache__ -prune -exec rm -rf {} +
+cp -a "$ROOT/docs" config/includes.chroot/usr/lib/kalebos/docs
 
 lb config noauto \
   --distribution bookworm \

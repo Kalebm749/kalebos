@@ -43,3 +43,9 @@ plymouth
 plymouth-themes
 alsa-utils
 user-setup
+openssh-client
+pciutils
+x11-xkb-utils
+udisks2
+brightnessctl
+xdg-utils

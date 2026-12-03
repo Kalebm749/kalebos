@@ -399,6 +399,12 @@ class Session:
                 return [{'kind': 'card', 'title': 'That did not work', 'body': str(e)}]
             except PastReadOnly as e:
                 return [{'kind': 'card', 'title': 'The past is read-only', 'body': str(e)}]
+            except (ValueError, TypeError, OSError, KeyError, IndexError, AttributeError) as e:
+                # an app met input it did not expect: say so plainly instead of crashing the shell
+                msg = ('that value does not look right' if isinstance(e, ValueError) else
+                       'the system refused or could not find that' if isinstance(e, OSError) else
+                       'the arguments do not fit' if isinstance(e, TypeError) else 'something expected is missing')
+                return [{'kind': 'card', 'title': 'That did not work', 'body': f'{msg} ({type(e).__name__}: {str(e)[:120]})'}]
             views = self.to_views(v)
             return views
         n = len(fn.params) if isinstance(fn, KFunc) and fn.params is not None else len(args)
