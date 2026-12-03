@@ -14,7 +14,7 @@ import time
 
 SECRET_KEY = re.compile(r'pass(word|phrase)?|secret|token|api.?key|credential|private.?key|auth|psk|cookie', re.I)
 SECRET_TEXT = [re.compile(p) for p in (
-    r'(?i)\b(password|passphrase|passwd|secret|token|psk)\b\s*[:=]\s*\S+',
+    r'(?i)\b(password|passphrase|passwd|secret|token|psk|api[_-]?key|apikey|private[_-]?key|auth(?:orization)?)\b\s*[:=]\s*\S+',
     r'\b(ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{10,}', r'\bsk-[A-Za-z0-9_\-]{16,}', r'(?i)bearer\s+[A-Za-z0-9._\-]{12,}',
     r'-----BEGIN [A-Z ]*PRIVATE KEY-----')]
 MASK = '\u2022\u2022\u2022\u2022'

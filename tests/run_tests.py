@@ -293,4 +293,7 @@ class OS(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main(verbosity=1)
+    sys.path.insert(0, os.path.dirname(__file__))
+    import test_apps
+    from test_apps import StreamBus, Registry, Apps, Language
+    unittest.main(verbosity=1, module=sys.modules['__main__'])
