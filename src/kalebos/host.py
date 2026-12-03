@@ -431,6 +431,8 @@ def install(interp, session):
     interp.register('Table', Builtin('Table', lambda h, r: Table(h, r)))
     interp.register('Bars', Builtin('Bars', lambda r: Bars(r)))
     interp.register('intent', Builtin('intent', session.define_intent))
+    from . import things
+    things.install(interp, session)
     from kaleb.circuit import Circuit
 
     def find_circuit(name):

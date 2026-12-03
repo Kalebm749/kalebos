@@ -2,6 +2,7 @@
 import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 os.environ['KALEBOS_HOME'] = tempfile.mkdtemp()
+os.environ['KALEBOS_THINGS'] = tempfile.mkdtemp()
 os.environ['KALEBOS_DRYRUN'] = '1'
 from kaleb import Interpreter, KalebError
 from kalebos.runtime import Session
@@ -240,6 +241,21 @@ class OS(unittest.TestCase):
         s2 = Session(Stream(tempfile.mktemp()))          # programs are installed apps: present after a restart
         self.assertIsNotNone(s2.interp.globals.vars.get('Hello'))
         self.assertIn('did not work', self.say('run nope'))
+
+    def test_things_trash_and_snapshots(self):
+        td = os.environ['KALEBOS_THINGS']
+        self.say('make a.txt')
+        open(os.path.join(td, 'a.txt'), 'w').write('one\n')
+        self.assertIn('a.txt', self.say('files'))
+        self.say('snapshot s1')
+        self.say('delete a.txt')
+        self.assertFalse(os.path.exists(os.path.join(td, 'a.txt')))
+        self.say('undelete')
+        self.assertTrue(os.path.exists(os.path.join(td, 'a.txt')))
+        open(os.path.join(td, 'a.txt'), 'w').write('two\n')
+        self.say('restore files 1')
+        self.assertEqual(open(os.path.join(td, 'a.txt')).read(), 'one\n')
+        self.assertIn('outside', self.say('show /etc/passwd'))
 
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))

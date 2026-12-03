@@ -1,0 +1,20 @@
+// Things: your files. Relative names live in ~/things.
+
+intent(List("files", "things", "ls", "ls {path}", "files {path}", "list {path}"), "files [folder] - what is in your things folder") { path =>
+  Things.list(path)
+}
+intent(List("show {path}", "cat {path}", "peek {path}"), "show <file> - read a file here") { path => Things.show(path) }
+intent(List("find file {q}", "find files {q}", "search files {q}"), "find file <text> - file names and contents") { q => Things.find(q) }
+intent(List("make {path}", "touch {path}", "mkdir {path}"), "make <file or folder/> - create one") { path => Things.make(path) }
+intent(List("copy {a} to {b}", "cp {a} {b}"), "copy <a> to <b>") { (a, b) => Things.copy(a, b) }
+intent(List("move {a} to {b}", "rename {a} to {b}", "mv {a} {b}"), "move <a> to <b> (also renames)") { (a, b) => Things.move(a, b) }
+intent(List("delete {path}", "rm {path}", "trash {path}"), "delete <file> - to the trash, never lost") { path => Things.delete(path) }
+intent(List("trash", "show trash"), "trash - deleted files") { _x => Things.trash }
+intent(List("undelete", "undelete {name}", "restore {name}"), "undelete [name] - bring a file back") { name => Things.undelete(name) }
+intent(List("open file {path}", "launch file {path}"), "open file <path> - open with an installed app") { path => Things.open(path) }
+intent(List("drives", "usb"), "drives - USB sticks and disks") { _x => Things.drives }
+intent(List("mount {name}", "plug {name}"), "mount <drive> - make a USB drive available under /media") { name => Things.mount(name) }
+intent(List("eject {name}", "unplug {name}"), "eject <drive> - safe to remove") { name => Things.eject(name) }
+intent(List("snapshot", "snapshot {label}", "save files {label}"), "snapshot [label] - save your files to the timeline") { label => Things.snapshot(label) }
+intent(List("snapshots"), "snapshots - the points your files can rewind to") { _x => Things.snapshots }
+intent(List("restore files", "restore files {n}", "rewind files", "rewind files {n}"), "restore files [n] - put your files back as of the timeline cursor (or snapshot n)") { n => Things.restoreFiles(n) }

@@ -1045,6 +1045,9 @@ class App(tk.Tk):
     # ------------------------------------------------------------ timers
     def tick(self):
         self._cpu = cpu_fraction()
+        if time.time() - getattr(self, '_last_snap', 0) > 60:
+            self._last_snap = time.time()
+            threading.Thread(target=self.session.maybe_snapshot, daemon=True).start()   # files follow the timeline
         if int(time.time()) % 20 < 2:
             self._ips = None
         if len(self.session.stream.events) != self._last_n and not self.busy:

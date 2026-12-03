@@ -37,10 +37,13 @@ intent(List("done {id}", "finish {id}", "complete {id}"), "done <#> - finish a t
   }
 }
 
-intent(List("forget {id}", "delete {id}"), "forget <#> - void a note or task by number") { id =>
-  val n = id.replace("#", "").trim.toInt
-  Stream.void(n)
-  s"Forgot #$n. (It's still in history; undo brings it back.)"
+intent(List("forget {id}", "delete {id}"), "forget <#> - void a note or task by number (delete <file> trashes a file)") { id =>
+  val t = id.replace("#", "").trim
+  if (t.matches("[0-9]+")) {
+    val n = t.toInt
+    Stream.void(n)
+    s"Forgot #$n. (It's still in history; undo brings it back.)"
+  } else Things.delete(id)
 }
 
 intent("undo", "undo - void the last note, task or completion") { _x =>
