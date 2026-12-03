@@ -130,7 +130,7 @@ intent(List("live", "live circuits"), "live - circuits currently running on the 
   if (r.isEmpty) "No circuits are live. Try:  go live <name>" else Card("Live circuits", r.mkString("\n"))
 }
 
-intent(List("see {name}", "view {name}", "visual {name}", "open {name}"), "see <circuit> - watch a Kaleb program run as a live schematic") { name =>
+intent(List("see {name}", "view {name}", "visual {name}"), "see <circuit> - watch a Kaleb program run as a live schematic") { name =>
   Kaleb.circuit(name) match {
     case Some(c) =>
       if (!Kaleb.running.contains(c.name)) c.power()

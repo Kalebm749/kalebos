@@ -12,6 +12,8 @@ from kaleb.values import KFunc, Builtin, show
 from . import host
 from .themes import THEMES, DEFAULT_THEME
 from .stream import Stream, PastReadOnly, home_dir
+from .index import Index
+from .apps.base import Registry, PyFn
 
 INTENT_DIRS = [os.environ.get('KALEBOS_INTENTS', ''),
                os.path.join(os.path.dirname(__file__), 'intents'),
@@ -35,6 +37,8 @@ class Intent:
         for i, p in enumerate(parts):
             if i in ph:
                 rx.append('(.+)' if i == ph[-1] else '(.+?)')
+            elif not p.strip():
+                rx.append(r'\s+' if 0 < i < len(parts) - 1 else r'\s*')
             else:
                 rx.append(r'\s+'.join(re.escape(w) for w in p.split()) if p.strip() else r'\s*')
                 if p[:1].isspace() and i > 0: rx[-1] = r'\s+' + rx[-1].lstrip()
@@ -75,11 +79,55 @@ class Session:
         self.errors = []
         self.jobs = []           # background jobs: dicts with label/state
         self.job_lock = threading.Lock()
+        self.ctx = threading.local()       # which app (House) the running code belongs to, if any
+        self.interp_lock = threading.RLock()
+        self.registry = Registry(self)
+        self.index = Index(self.stream)
+        self.houses = None
         host.install(self.interp, self)
+        from . import apps as _apps
+        _apps.install(self)
         if load_intents:
             self.load_intents()
         self.load_programs()
         self.replay_circuits()
+
+    # ---- permissions: the Houses app maps these onto real Linux isolation ----
+    def require(self, perm, who=None):
+        """You at the Lens may do anything you could do at a terminal. Code that runs as an application
+        (ctx.app) only gets what its House granted, and every refusal is written to the audit trail."""
+        app = getattr(self.ctx, 'app', None)
+        if app is None:
+            return True
+        ok = self.houses is None or self.houses.allows(app, perm)
+        try:
+            self.stream.emit('audit', f"{app}: {perm} {'allowed' if ok else 'DENIED'}",
+                             data={'app': app, 'perm': perm, 'ok': bool(ok)}, force=True)
+        except Exception:
+            pass
+        if not ok:
+            raise KalebError(f"permission denied: {app} is not allowed to {perm}. "
+                             f"Grant it with:  allow {app} {perm}")
+        return True
+
+    def as_app(self, name):
+        sess = self
+
+        class _Ctx:
+            def __enter__(self_):
+                self_.prev = getattr(sess.ctx, 'app', None)
+                sess.ctx.app = name
+
+            def __exit__(self_, *a):
+                sess.ctx.app = self_.prev
+        return _Ctx()
+
+    def py_intent(self, patterns, help, fn, nargs=None):
+        pats = list(patterns) if isinstance(patterns, (list, tuple)) else [patterns]
+        n = nargs if nargs is not None else max(len(re.findall(r'\{\w+\}', p)) for p in pats)
+        self.intents = [i for i in self.intents if i.patterns != pats]
+        self.intents.append(Intent(pats, help, PyFn(fn, n)))
+        self.intents.sort(key=lambda i: -i.literal)
 
     # ---- intent library ----
     def define_intent(self, pattern, help='', fn=None):
@@ -149,8 +197,12 @@ class Session:
         if not os.path.exists(p):
             raise KalebError(f"no program called '{name}'. Say  programs  to list them, or  edit {name}  to create it.")
         before = len(self.interp.circuits)
-        with open(p) as f:
-            value = self.interp.run(f.read())
+        self._loading_file = p
+        try:
+            with open(p) as f:
+                value = self.interp.run(f.read())
+        finally:
+            self._loading_file = None
         new = self.interp.circuits[before:]
         if new:
             main = next((c for c in new if c.cname == 'Main'), new[-1])
@@ -161,11 +213,14 @@ class Session:
     def load_programs(self):
         """Your programs are installed apps: their circuits and intents exist from boot."""
         for name in self.list_programs():
+            self._loading_file = self.program_path(name)
             try:
-                with open(self.program_path(name)) as f:
+                with open(self._loading_file) as f:
                     self.interp.run(f.read())
             except KalebError as e:
                 self.errors.append(f'program {name}: {e}')
+            finally:
+                self._loading_file = None
 
     def replay_circuits(self):
         """Rebuild the circuits you wired earlier from the Stream."""
@@ -327,6 +382,15 @@ class Session:
 
     def _run_intent(self, it, args):
         fn = it.fn
+        if isinstance(fn, PyFn):
+            try:
+                v = fn.f(*((list(args) + [None] * fn.n)[:fn.n]))
+            except KalebError as e:
+                return [{'kind': 'card', 'title': 'That did not work', 'body': str(e)}]
+            except PastReadOnly as e:
+                return [{'kind': 'card', 'title': 'The past is read-only', 'body': str(e)}]
+            views = self.to_views(v)
+            return views
         n = len(fn.params) if isinstance(fn, KFunc) and fn.params is not None else len(args)
         args = (list(args) + [None] * n)[:n]
         try:

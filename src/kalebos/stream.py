@@ -5,13 +5,41 @@ immutable event on one timeline. State (notes, tasks, ...) is *derived* by
 reading events. Because nothing is ever overwritten you can rewind to any
 moment, and fork the timeline into a branch.
 """
+import fnmatch
 import json
 import os
+import re
 import threading
 import time
 
+SECRET_KEY = re.compile(r'pass(word|phrase)?|secret|token|api.?key|credential|private.?key|auth|psk|cookie', re.I)
+SECRET_TEXT = [re.compile(p) for p in (
+    r'(?i)\b(password|passphrase|passwd|secret|token|psk)\b\s*[:=]\s*\S+',
+    r'\b(ghp|gho|ghs|github_pat)_[A-Za-z0-9_]{10,}', r'\bsk-[A-Za-z0-9_\-]{16,}', r'(?i)bearer\s+[A-Za-z0-9._\-]{12,}',
+    r'-----BEGIN [A-Z ]*PRIVATE KEY-----')]
+MASK = '\u2022\u2022\u2022\u2022'
+
+
+def scrub_text(t):
+    """Secrets never reach the Stream, whatever wrote them."""
+    if not isinstance(t, str):
+        return t
+    for rx in SECRET_TEXT:
+        t = rx.sub(lambda m: (m.group(1) + ': ' + MASK) if m.lastindex and m.group(1).lower() in
+                   ('password', 'passphrase', 'passwd', 'secret', 'token', 'psk') else MASK, t)
+    return t
+
+
+def scrub_data(d):
+    if isinstance(d, dict):
+        return {k: (MASK if SECRET_KEY.search(str(k)) and not isinstance(v, (dict, list)) else scrub_data(v))
+                for k, v in d.items()}
+    if isinstance(d, list):
+        return [scrub_data(x) for x in d]
+    return scrub_text(d)
+
 # kinds that are part of the machinery and never need the "past is read-only" check
-SYSTEM_KINDS = {'said', 'result', 'system', 'branch', 'switch', 'rewind', 'pkg'}
+SYSTEM_KINDS = {'said', 'result', 'system', 'branch', 'switch', 'rewind', 'pkg', 'event', 'audit'}
 # kinds that `undo` may void
 ID_SYSTEM = SYSTEM_KINDS | {'void', 'done'}  # these get negative ids; user-facing objects get 1, 2, 3...
 VOIDABLE = {'note', 'task', 'done', 'clip', 'circuit'}
@@ -37,6 +65,8 @@ class Stream:
         self.cursor = None  # None = live
         self._next = 1
         self._next_sys = -1
+        self.version = 0            # bumps on every append: projections/indexes use it to know when to refresh
+        self.subs = []              # (pattern, fn): the event bus
         self._load()
 
     # ---- persistence ----
@@ -53,6 +83,7 @@ class Stream:
 
     def _index(self, e):
         self.events.append(e)
+        self.version += 1
         if e['id'] > 0:
             self._next = max(self._next, e['id'] + 1)
         else:
@@ -74,19 +105,45 @@ class Stream:
             if self.cursor is not None and kind not in SYSTEM_KINDS and not force:
                 raise PastReadOnly(
                     'The past is read-only. Say "now" to return, or "branch <name>" to fork from here.')
-            if self.cursor is not None and kind in ('said', 'result', 'system') and not force:
+            if self.cursor is not None and kind in ('said', 'result', 'system', 'event', 'audit') and not force:
                 return None  # transient while viewing the past
-            e = {'id': self._new_id(kind), 'ts': time.time(), 'kind': kind, 'text': text,
-                 'ref': ref, 'data': data, 'branch': self.branch}
+            e = {'id': self._new_id(kind), 'ts': time.time(), 'kind': kind, 'text': scrub_text(text),
+                 'ref': ref, 'data': scrub_data(data), 'branch': self.branch}
             self._index(e)
             with open(self.path, 'a') as f:
                 f.write(json.dumps(e) + '\n')
-            return e
+        self._notify(e)
+        return e
+
+    # ---- the event bus: apps publish, apps subscribe ----
+    def publish(self, source, type_, text='', **data):
+        """An application event:  kind 'event', data {source, type, ...payload}.  See docs/EVENTS.md."""
+        d = dict(data, source=source, type=type_)
+        return self.emit('event', text or f'{source}.{type_}', data=d, force=True)
+
+    def subscribe(self, pattern, fn):
+        """pattern: a kind ('note'), or 'source.type' glob for app events ('choam.*', '*.installed', '*')."""
+        self.subs.append((pattern, fn))
+        return (pattern, fn)
+
+    def unsubscribe(self, handle):
+        if handle in self.subs:
+            self.subs.remove(handle)
+
+    def _notify(self, e):
+        d = e.get('data') or {}
+        key = f"{d.get('source')}.{d.get('type')}" if e['kind'] == 'event' and isinstance(d, dict) else e['kind']
+        for pat, fn in list(self.subs):
+            if pat == '*' or fnmatch.fnmatch(key, pat) or pat == e['kind']:
+                try:
+                    fn(e)
+                except Exception:       # a broken subscriber must never break the log
+                    pass
 
     # ---- reading ----
-    def chain(self):
-        """[(branch_name, upper_ts)] from root to the current branch."""
-        out, b, limit = [], self.branch, self.cursor
+    def chain(self, branch=None, cursor='cur'):
+        """[(branch_name, upper_ts)] from root to `branch` (default: the current one)."""
+        out, b, limit = [], (branch or self.branch), (self.cursor if cursor == 'cur' else cursor)
         while b is not None:
             out.append((b, limit))
             info = self.branches[b]
@@ -96,8 +153,8 @@ class Stream:
             b = info['parent']
         return list(reversed(out))
 
-    def visible(self):
-        ch = dict(self.chain())
+    def visible(self, branch=None, cursor='cur'):
+        ch = dict(self.chain(branch, cursor))
         res = []
         for e in self.events:
             if e['kind'] in ('branch', 'switch'):
