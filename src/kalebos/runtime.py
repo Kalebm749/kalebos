@@ -87,6 +87,9 @@ class Session:
         host.install(self.interp, self)
         from . import apps as _apps
         _apps.install(self)
+        from . import lang as _lang
+        _lang.install(self)
+        _lang.guard(self)
         if load_intents:
             self.load_intents()
         self.load_programs()
@@ -197,6 +200,7 @@ class Session:
         if not os.path.exists(p):
             raise KalebError(f"no program called '{name}'. Say  programs  to list them, or  edit {name}  to create it.")
         before = len(self.interp.circuits)
+        self.lang.clear_owner(os.path.basename(p)[:-3])
         self._loading_file = p
         try:
             with open(p) as f:
@@ -315,7 +319,9 @@ class Session:
                      + ('  \u00b7  ' + str(value.tick_n) + ' ticks' if value.powered else ''), 'body': body}]
         if isinstance(value, host.View):
             return [value.to_dict()]
-        if isinstance(value, list) and value and all(isinstance(x, (host.View, str)) or hasattr(x, 'cname') for x in value):
+        if isinstance(value, dict) and value.get('kind') in ('circuit', 'chart', 'card', 'table', 'bars', 'text'):
+            return [value]
+        if isinstance(value, list) and value and all(isinstance(x, (host.View, str, dict)) or hasattr(x, 'cname') for x in value):
             out = []
             for x in value:
                 out += self.to_views(x)

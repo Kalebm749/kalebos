@@ -4,7 +4,7 @@ import threading
 
 from . import values as V
 from .lexer import KalebError
-from .parser import parse
+from .parser import parse, LINES
 from .values import (Env, KFunc, Builtin, Prop, HostModule, BoundMethod, KClass, KObj,
                      KSome, NONE, KExc, KalebThrow, ReturnEx, show)
 from .stdlib import StdMixin
@@ -89,8 +89,22 @@ class Interpreter(StdMixin):
         scope = Env(env) if n[2] else env
         r = None
         for s in n[1]:
-            r = self.ev(s, scope)
+            try:
+                r = self.ev(s, scope)
+            except KalebError as e:
+                ln = LINES.get(id(s))
+                if ln is not None and not getattr(e, 'lined', False) and not str(e).startswith('line '):
+                    ne = KalebError(f"line {ln}: {e}")
+                    ne.lined = True
+                    raise ne from None
+                raise
         return r
+
+    def e_import(self, n, env):
+        hook = getattr(self, 'import_hook', None)
+        if hook is not None and n[1]:
+            hook(n[1])
+        return None
 
     def e_id(self, n, env):
         v = env.lookup(n[1])

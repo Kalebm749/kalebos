@@ -9,6 +9,11 @@ BINPREC = {
 EXPR_START_OPS = {'(', '{', '-', '!', '_', '['}
 
 
+TYPES = {}          # id(val/def node) -> declared type name (first token), for the static checker
+PTYPES = {}         # id(params list) -> [declared parameter type names]
+LINES = {}          # id(statement node) -> source line, so runtime errors can say where
+
+
 class Parser:
     def __init__(self, src):
         self.t = tokenize(src)
@@ -75,7 +80,10 @@ class Parser:
         while not stop():
             if self.peek()[0] == 'eof':
                 self.err('unexpected end of input')
-            stmts.append(self.parse_stmt())
+            ln = self.peek()[2]
+            st = self.parse_stmt()
+            LINES[id(st)] = ln
+            stmts.append(st)
             if not stop() and self.peek()[0] != 'nl':
                 self.err('expected end of statement')
             self.skip_nl()
@@ -92,9 +100,11 @@ class Parser:
         if t[0] == 'kw':
             k = t[1]
             if k == 'import':
+                parts = []
                 while self.peek()[0] not in ('nl', 'eof'):
+                    parts.append(str(self.peek()[1]))
                     self.p += 1
-                return ('nop',)
+                return ('import', ''.join(parts[1:]) if parts[:1] == ['import'] else ''.join(parts))
             if k in ('val', 'var'):
                 return self.parse_val()
             if k == 'def':
@@ -126,12 +136,16 @@ class Parser:
             pat = ('pvar', self.next()[1])
         else:
             pat = self.parse_pattern()
+        ann = None
         if self.accept_op(':'):
-            self.skip_type()
+            ann = self.skip_type()
         self.expect_op('=')
         self.skip_nl()
         e = self.parse_expr()
-        return ('val', pat, e, mutable)
+        node = ('val', pat, e, mutable)
+        if ann:
+            TYPES[id(node)] = ann
+        return node
 
     def parse_expr_stmt(self):
         e = self.parse_expr()
@@ -149,6 +163,7 @@ class Parser:
 
     # ---- types (parsed and discarded) ----
     def skip_type(self):
+        first = None
         while True:
             if self.accept_op('('):
                 depth = 1
@@ -165,6 +180,8 @@ class Parser:
                 if t[0] not in ('id', 'kw') or t[1] in ('val',):
                     self.err('expected type')
                 self.p += 1
+                if first is None:
+                    first = t[1]
                 while self.is_op('.') and self.peek(1)[0] == 'id':
                     self.p += 2
                 if self.is_op('['):
@@ -178,6 +195,7 @@ class Parser:
                 self.p += 1
                 continue
             break
+        return first
 
     def skip_brackets(self):
         depth = 0
@@ -194,7 +212,7 @@ class Parser:
 
     # ---- definitions ----
     def parse_params(self):
-        params = []
+        params, ptypes = [], []
         self.expect_op('(')
         while not self.is_op(')'):
             while self.peek()[0] == 'id' and self.peek()[1] in MODIFIERS:
@@ -203,14 +221,17 @@ class Parser:
                 self.p += 1
             name = self.expect_id()
             default = None
+            pt = None
             if self.accept_op(':'):
-                self.skip_type()
+                pt = self.skip_type()
             if self.accept_op('='):
                 default = self.parse_expr()
             params.append((name, default))
+            ptypes.append(pt)
             if not self.accept_op(','):
                 break
         self.expect_op(')')
+        PTYPES[id(params)] = ptypes
         return params
 
     def parse_def(self):
@@ -224,8 +245,9 @@ class Parser:
         lists = []
         while self.is_op('('):
             lists.append(self.parse_params())
+        ret = None
         if self.accept_op(':'):
-            self.skip_type()
+            ret = self.skip_type()
         if not self.accept_op('='):
             return ('nop',)  # abstract
         self.skip_nl()
@@ -234,7 +256,10 @@ class Parser:
         for params in reversed(lists[1:]):
             body = ('lambda', params, body)
         first = lists[0] if lists else None
-        return ('def', name, first, body)
+        node = ('def', name, first, body)
+        if ret:
+            TYPES[id(node)] = ret
+        return node
 
     def parse_class(self, is_case):
         kind = self.next()[1]
