@@ -96,3 +96,11 @@ Programs are `.kb` files in `~/.kaleb/programs/`. They load at boot, so your cir
 - `programs` lists them; `delete program <name>` removes one.
 
 From a terminal (`kaleb` on the installed system) `kaleb file.kb` also runs a file.
+
+### The editor is live
+
+`edit <name>` opens a split editor: code on the left, the circuit it builds on the right.
+
+- Every change re-runs the program in a sandbox (no access to the machine) and the schematic updates as you type; wires glow as the circuit runs.
+- A syntax error highlights its line and keeps the last working schematic on screen, marked "showing the last good version".
+- Click a part in the diagram to jump to the line that defines it. Put the cursor on a line and the parts it mentions light up.

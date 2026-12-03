@@ -181,28 +181,176 @@ class App(tk.Tk):
         self.ed_status = tk.Label(bar, text='Ctrl+S save   Ctrl+R run   Esc close', bg=t['rim'][1], fg='#fff1dc',
                                   font=self.f_small, anchor='e')
         self.ed_status.pack(side='right', padx=10)
-        text = tk.Text(frame, font=self.f_mono, bg=t['field'], fg=t['ink'], insertbackground=t['rim'][2],
+        body = tk.Frame(frame, bg=t['field'])
+        body.pack(fill='both', expand=True)
+        body.columnconfigure(0, weight=1, uniform='ed')
+        body.columnconfigure(1, weight=1, uniform='ed')
+        body.rowconfigure(0, weight=1)
+        text = tk.Text(body, font=self.f_mono, bg=t['field'], fg=t['ink'], insertbackground=t['rim'][2],
                        selectbackground=t['rim'][1], selectforeground='#ffffff', borderwidth=0, highlightthickness=0,
-                       undo=True, wrap='none', padx=14, pady=10, tabs=('2c',))
-        text.pack(fill='both', expand=True)
+                       undo=True, wrap='none', padx=14, pady=10, tabs=('2c',), width=10)
+        text.grid(row=0, column=0, sticky='nsew')
+        # the live schematic: edit a wire, watch the circuit change; click a part to jump to its line
+        pv = tk.Canvas(body, bg=lerp(t['glass'], '#000000', 0.45), highlightthickness=0, borderwidth=0, width=10)
+        pv.grid(row=0, column=1, sticky='nsew')
+        self.ed_msg = tk.Label(frame, text='', bg=t['field'], fg=t['red'], font=self.f_small, anchor='w', justify='left')
+        self.ed_msg.pack(fill='x', padx=12, pady=(0, 4))
         with open(path) as f:
             text.insert('1.0', f.read())
         text.edit_reset()
         text.mark_set('insert', '1.0')
         for tag, col in (('comment', t['dim']), ('kw', t['rim'][2]), ('str', t['good']), ('arrow', t['red'])):
             text.tag_configure(tag, foreground=col)
+        text.tag_configure('errline', background=lerp(t['field'], t['red_l'], 0.35))
+        text.tag_configure('hot', background=lerp(t['field'], t['rim'][1], 0.35))
         text.tag_raise('comment')
-        text.bind('<KeyRelease>', lambda e: self.ed_highlight())
+        text.bind('<KeyRelease>', lambda e: self.ed_changed())
+        text.bind('<ButtonRelease-1>', lambda e: self.ed_cursor())
         text.bind('<Control-s>', lambda e: (self.ed_save(), 'break')[1])
         text.bind('<Control-r>', lambda e: (self.ed_run(), 'break')[1])
         text.bind('<Escape>', lambda e: (self.close_editor(), 'break')[1])
         text.bind('<Tab>', lambda e: (text.insert('insert', '  '), 'break')[1])
+        pv.bind('<Button-1>', self.ed_click)
         sx0, sy0, sx1, sy1 = g['stream']
         self.ed_win = self.cv.create_window(sx0 + 10, sy0 + 10, anchor='nw', window=frame,
                                             width=sx1 - sx0 - 20, height=sy1 - sy0 - 20)
         self.editor = (name, path, frame, text)
+        self.ed_pv, self.ed_d, self.ed_i, self.ed_hit, self.ed_mark, self.ed_job = pv, None, 0, [], set(), None
         self.ed_highlight()
         text.focus_set()
+        self.ed_rebuild()
+        self.ed_anim()
+
+    # ---- live schematic -------------------------------------------------
+    def ed_changed(self):
+        self.ed_highlight()
+        self.ed_cursor()
+        if self.ed_job:
+            self.after_cancel(self.ed_job)
+        self.ed_job = self.after(450, self.ed_rebuild)
+
+    def ed_rebuild(self):
+        """Run the buffer in a scratch interpreter (no host access) and show the circuit it builds."""
+        self.ed_job = None
+        if not self.editor:
+            return
+        from kaleb.interp import Interpreter
+        from kaleb import circuit as C
+        from kaleb.lexer import KalebError
+        text = self.editor[3]
+        src = text.get('1.0', 'end-1c')
+        text.tag_remove('errline', '1.0', 'end')
+        res = {}
+        keep = C.INTERP
+
+        def work():
+            try:
+                it = Interpreter(out=lambda s: None)
+                it.run(src)
+                res['cs'] = list(it.circuits)
+            except KalebError as e:
+                res['err'] = str(e)
+            except Exception as e:
+                res['err'] = f'{type(e).__name__}: {e}'
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+        th.join(2.0)
+        C.INTERP = keep
+        if th.is_alive():
+            res['err'] = 'preview timed out (an infinite loop?)'
+        if 'err' in res:
+            msg = res['err']
+            m = re.match(r'line (\d+):', msg)
+            if m:
+                text.tag_add('errline', f'{m.group(1)}.0', f'{m.group(1)}.end+1c')
+            self.ed_msg.configure(text='\u2717 ' + msg[:160], fg=self.th['red'])
+            self.ed_stale = True
+        else:
+            cs = res.get('cs') or []
+            if not cs:
+                self.ed_msg.configure(text='no circuit yet \u2014 write  circuit Name { ... }', fg=self.th['dim'])
+                self.ed_d = None
+            else:
+                c = next((x for x in cs if x.cname == 'Main'), cs[-1])
+                try:
+                    c.power()
+                    d = c.diagram()
+                    self.ed_d, self.ed_i, self.ed_stale = d, 0, False
+                    self.ed_msg.configure(text=f"\u2713 {c.cname}: {len(c.comps)} parts, {c.tick_n} ticks"
+                                               + (f", {len(d['events'])} events" if d['events'] else ''), fg=self.th['good'])
+                except Exception as e:
+                    self.ed_msg.configure(text='\u2717 ' + str(e)[:160], fg=self.th['red'])
+        self.ed_draw()
+
+    def ed_anim(self):
+        if not self.editor:
+            return
+        d = self.ed_d
+        if d and d['frames']:
+            self.ed_i = (self.ed_i + 1) % (len(d['frames']) + 3)
+            self.ed_draw()
+        self.after(350, self.ed_anim)
+
+    def ed_draw(self):
+        pv = self.ed_pv
+        pv.delete('t')
+        d = self.ed_d
+        w = max(pv.winfo_width(), 200)
+        self.ed_hit = []
+        if not d:
+            pv.create_text(w / 2, 60, text='(the live schematic appears here)', fill=self.th['dim'], font=self.f_small, tags='t')
+            return
+        fr = d['frames']
+        i = min(self.ed_i, len(fr) - 1) if fr else 0
+        frame = (fr[i] if fr else [0.0] * len(d['nodes']), i, len(fr))
+        self.draw_circuit(d, 0, w, -4, sc=pv, frame=frame, hit=self.ed_hit, mark=self.ed_mark, header=False)
+        pv.create_text(w - 10, pv.winfo_height() - 8, anchor='se', text=f'tick {i}   \u00b7   click a part to jump to its line',
+                       font=self.f_small, fill=self.th['dim'], tags='t')
+        if getattr(self, 'ed_stale', False):
+            pv.create_text(10, 8, anchor='nw', text='\u26a0 showing the last good version', font=self.f_small_b,
+                           fill=self.th['warn'], tags='t')
+
+    def _part_pattern(self, nd):
+        """Where a part is written: `val gate`, `Lamp("light")`, or just its kind."""
+        nm, kind = nd['name'], nd['kind']
+        return [rf'\yval\s+{re.escape(nm)}\y', rf'"{re.escape(nm)}"', rf'\y{kind}\(']
+
+    def ed_click(self, e):
+        for x0, y0, x1, y1, nd in self.ed_hit:
+            if x0 <= e.x <= x1 and y0 <= e.y <= y1:
+                text = self.editor[3]
+                for pat in self._part_pattern(nd):
+                    idx = text.search(pat, '1.0', stopindex='end', regexp=True)
+                    if idx:
+                        line = idx.split('.')[0]
+                        text.mark_set('insert', f'{line}.0')
+                        text.see(f'{line}.0')
+                        text.tag_remove('hot', '1.0', 'end')
+                        text.tag_add('hot', f'{line}.0', f'{line}.end+1c')
+                        self.ed_mark = {nd['id']}
+                        text.focus_set()
+                        self.ed_draw()
+                        return
+        self.ed_mark = set()
+        self.ed_draw()
+
+    def ed_cursor(self):
+        """Light up the parts that the cursor's line talks about."""
+        if not self.editor or not self.ed_d:
+            return
+        text = self.editor[3]
+        text.tag_remove('hot', '1.0', 'end')
+        line = text.get('insert linestart', 'insert lineend')
+        mark = set()
+        for nd in self.ed_d['nodes']:
+            for pat in self._part_pattern(nd):
+                if re.search(pat.replace('\\y', r'\b'), line):
+                    mark.add(nd['id'])
+                    break
+        if mark != self.ed_mark:
+            self.ed_mark = mark
+            self.ed_draw()
 
     KW = r'\y(circuit|component|val|var|def|if|else|match|case|for|yield|class|trait|object|extends|intent|true|false)\y'
 
@@ -247,6 +395,9 @@ class App(tk.Tk):
             return
         if save:
             self.ed_save()
+        if getattr(self, 'ed_job', None):
+            self.after_cancel(self.ed_job)
+            self.ed_job = None
         self.cv.delete(self.ed_win)
         self.editor[2].destroy()
         self.editor = None
@@ -767,9 +918,9 @@ class App(tk.Tk):
         i = self.circ_i.get(key, 0)
         return fr[min(i, len(fr) - 1)], min(i, len(fr) - 1), len(fr)
 
-    def draw_circuit(self, d, y0, vw, ind):
-        sc, th = self.sc, self.th
-        volts, i, n = self.circ_frame(d)
+    def draw_circuit(self, d, y0, vw, ind, sc=None, frame=None, hit=None, mark=(), header=True):
+        sc, th = sc or self.sc, self.th
+        volts, i, n = frame or self.circ_frame(d)
         nodes = d['nodes']
         ncols = max([nd['col'] for nd in nodes] or [0]) + 1
         left, top = ind + 22, y0 + 30
@@ -778,10 +929,10 @@ class App(tk.Tk):
         gap = max(14, min(90, (avail - bw) / max(ncols - 1, 1) - bw)) if ncols > 1 else 40
         pos = {nd['id']: (left + nd['col'] * (bw + gap), top + nd['row'] * 46) for nd in nodes}
         hot, cold = th['warn'], lerp(th['glass'], '#ffffff', 0.35)
-        # header
-        state = 'LIVE' if d.get('live') else (f"tick {i}/{n - 1}" + ('  \u23f8' if id(d) in self.circ_pause else '  \u25b6') if n else 'idle')
-        sc.create_text(ind + 18, y0 + 4, anchor='nw', text=f"\u26a1 {d['name']}", font=self.f_title, fill=th['accent'], tags='t')
-        sc.create_text(vw - 30, y0 + 6, anchor='ne', text=state + '   (click to pause)', font=self.f_small, fill=th['dim'], tags='t')
+        if header:
+            state = 'LIVE' if d.get('live') else (f"tick {i}/{n - 1}" + ('  \u23f8' if id(d) in self.circ_pause else '  \u25b6') if n else 'idle')
+            sc.create_text(ind + 18, y0 + 4, anchor='nw', text=f"\u26a1 {d['name']}", font=self.f_title, fill=th['accent'], tags='t')
+            sc.create_text(vw - 30, y0 + 6, anchor='ne', text=state + '   (click to pause)', font=self.f_small, fill=th['dim'], tags='t')
         # wires first
         for a, b in d['edges']:
             ax, ay = pos[a][0] + bw, pos[a][1] + bh / 2
@@ -803,6 +954,11 @@ class App(tk.Tk):
             if lamp and on:
                 sc.create_oval(x - 6, y - 8, x + bw + 6, y + bh + 8, fill=th['warn'], outline='', stipple='gray25', tags='t')
             fill = lerp(th['glass'], th['warn'], 0.55) if (lamp and on) else lerp(th['glass'], '#ffffff', 0.12 if on else 0.04)
+            marked = nd['id'] in mark
+            if hit is not None:
+                hit.append((x, y, x + bw, y + bh, nd))
+            if marked:
+                sc.create_polygon(rr_points(x - 4, y - 4, x + bw + 4, y + bh + 4, 12), smooth=True, fill='', outline=th['accent2'], width=3, tags='t')
             sc.create_polygon(rr_points(x, y, x + bw, y + bh, 9), smooth=True, fill=fill,
                               outline=hot if on else lerp(th['glass'], '#ffffff', 0.3), width=2 if on else 1, tags='t')
             sc.create_polygon(rr_points(x + 4, y + 2, x + bw - 4, y + 9, 3), smooth=True, fill='#ffffff', outline='', stipple='gray12', tags='t')
