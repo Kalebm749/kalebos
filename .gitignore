@@ -3,3 +3,5 @@ build/build.log
 *.iso
 __pycache__/
 *.pyc
+*.iso.part*
+*.iso.sha256
