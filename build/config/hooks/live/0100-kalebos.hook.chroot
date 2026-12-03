@@ -18,3 +18,5 @@ chmod 755 /usr/bin/kalebos-chime
 systemctl enable kalebos-chime.service || true
 plymouth-set-default-theme kalebos || true
 update-initramfs -u || true
+# live-config's own xinit autostart would run a bare `startx` (no KalebOS session) and loop; ours is in ~/.bash_profile
+rm -f /lib/live/config/0140-xinit /etc/profile.d/zz-live-config_xinit.sh
