@@ -75,6 +75,9 @@ class App(tk.Tk):
         super().__init__()
         self.session = session or Session()
         self.session.on_theme = self._theme_from_thread
+        self.session.on_edit = self._edit_from_thread
+        self._pending_edit = None
+        self.editor = None
         self.kiosk = bool(os.environ.get('KALEBOS_KIOSK'))
         self.title('KalebOS')
         self.th = dict(self.session.THEMES[self.session.theme_name])
@@ -161,6 +164,93 @@ class App(tk.Tk):
     def grab_focus(self):
         self.focus_force()
         self.entry.focus_force()
+
+    def _edit_from_thread(self, name):
+        self._pending_edit = name
+
+    # ------------------------------------------------------------ the program editor (a glass sheet over the Stream)
+    def open_editor(self, name):
+        self.close_editor(save=False)
+        t, g = self.th, self._geom
+        path = self.session.ensure_program(name)
+        frame = tk.Frame(self.cv, bg=t['field'], highlightthickness=2, highlightbackground=t['rim'][1])
+        bar = tk.Frame(frame, bg=t['rim'][1])
+        bar.pack(fill='x')
+        self.ed_title = tk.Label(bar, text=f'  {name}.kb', bg=t['rim'][1], fg='#fff6e6', font=self.f_title, anchor='w')
+        self.ed_title.pack(side='left', pady=4)
+        self.ed_status = tk.Label(bar, text='Ctrl+S save   Ctrl+R run   Esc close', bg=t['rim'][1], fg='#fff1dc',
+                                  font=self.f_small, anchor='e')
+        self.ed_status.pack(side='right', padx=10)
+        text = tk.Text(frame, font=self.f_mono, bg=t['field'], fg=t['ink'], insertbackground=t['rim'][2],
+                       selectbackground=t['rim'][1], selectforeground='#ffffff', borderwidth=0, highlightthickness=0,
+                       undo=True, wrap='none', padx=14, pady=10, tabs=('2c',))
+        text.pack(fill='both', expand=True)
+        with open(path) as f:
+            text.insert('1.0', f.read())
+        text.edit_reset()
+        text.mark_set('insert', '1.0')
+        for tag, col in (('comment', t['dim']), ('kw', t['rim'][2]), ('str', t['good']), ('arrow', t['red'])):
+            text.tag_configure(tag, foreground=col)
+        text.tag_raise('comment')
+        text.bind('<KeyRelease>', lambda e: self.ed_highlight())
+        text.bind('<Control-s>', lambda e: (self.ed_save(), 'break')[1])
+        text.bind('<Control-r>', lambda e: (self.ed_run(), 'break')[1])
+        text.bind('<Escape>', lambda e: (self.close_editor(), 'break')[1])
+        text.bind('<Tab>', lambda e: (text.insert('insert', '  '), 'break')[1])
+        sx0, sy0, sx1, sy1 = g['stream']
+        self.ed_win = self.cv.create_window(sx0 + 10, sy0 + 10, anchor='nw', window=frame,
+                                            width=sx1 - sx0 - 20, height=sy1 - sy0 - 20)
+        self.editor = (name, path, frame, text)
+        self.ed_highlight()
+        text.focus_set()
+
+    KW = r'\y(circuit|component|val|var|def|if|else|match|case|for|yield|class|trait|object|extends|intent|true|false)\y'
+
+    def ed_highlight(self):
+        if not self.editor:
+            return
+        text = self.editor[3]
+        for tag in ('comment', 'kw', 'str', 'arrow'):
+            text.tag_remove(tag, '1.0', 'end')
+        for tag, pat in (('kw', self.KW), ('str', r'"[^"\n]*"'), ('arrow', r'-->'), ('comment', r'//[^\n]*')):
+            idx = '1.0'
+            count = tk.IntVar()
+            while True:
+                idx = text.search(pat, idx, stopindex='end', regexp=True, count=count)
+                if not idx:
+                    break
+                end = f'{idx}+{count.get()}c'
+                text.tag_add(tag, idx, end)
+                idx = end
+
+    def ed_save(self):
+        if not self.editor:
+            return False
+        name, path, frame, text = self.editor
+        with open(path, 'w') as f:
+            f.write(text.get('1.0', 'end-1c') + '\n' if not text.get('1.0', 'end-1c').endswith('\n') else text.get('1.0', 'end-1c'))
+        self.ed_status.configure(text='saved \u2713   Ctrl+R run   Esc close')
+        return True
+
+    def ed_run(self):
+        if not self.editor or self.busy:
+            return
+        name = self.editor[0]
+        self.ed_save()
+        self.close_editor(save=False)
+        self.entry.delete(0, 'end')
+        self.entry.insert(0, f'run {name}')
+        self.on_submit()
+
+    def close_editor(self, save=True):
+        if not self.editor:
+            return
+        if save:
+            self.ed_save()
+        self.cv.delete(self.ed_win)
+        self.editor[2].destroy()
+        self.editor = None
+        self.entry.focus_set()
 
     def _theme_from_thread(self, name):
         self._pending_theme = name
@@ -823,6 +913,9 @@ class App(tk.Tk):
             self.after(60, self.poll)
             return
         self.busy = False
+        if self._pending_edit:
+            name, self._pending_edit = self._pending_edit, None
+            self.after(50, lambda: self.open_editor(name))
         if self._pending_theme:
             name, self._pending_theme = self._pending_theme, None
             self.apply_theme(name)

@@ -512,6 +512,22 @@ def install(interp, session):
 
     session.live = live
 
+    def prog_edit(name):
+        p = session.ensure_program(name)
+        if session.on_edit:
+            session.on_edit(os.path.basename(p)[:-3])
+        return p
+
+    interp.register_module('Programs', {
+        'list': Prop(session.list_programs),
+        'edit': Builtin('edit', prog_edit),
+        'run': Builtin('run', session.run_program),
+        'read': Builtin('read', lambda n: open(session.program_path(n)).read()),
+        'path': Builtin('path', session.program_path),
+        'delete': Builtin('delete', lambda n: os.remove(session.program_path(n)) or True),
+        'dir': Prop(session.programs_dir),
+    })
+
     interp.register_module('Kaleb', {
         'circuit': Builtin('circuit', find_circuit),
         'circuits': Prop(lambda: list(interp.circuits)),

@@ -1,0 +1,21 @@
+// Programs: Kaleb files you write. They live in ~/.kaleb/programs/<name>.kb and load at boot.
+
+intent(List("edit {name}", "new {name}", "write {name}", "create {name}"), "edit <name> - write (or change) a Kaleb program in a file") { name =>
+  val p = Programs.edit(name)
+  Card(s"Editing $name", s"$p\n\nCtrl+S saves  ·  Ctrl+R runs it  ·  Esc closes the editor.")
+}
+
+intent(List("run {name}", "launch {name}", "start {name}"), "run <name> - run a program you wrote") { name =>
+  Programs.run(name)
+}
+
+intent(List("programs", "my programs", "apps i wrote"), "programs - the Kaleb programs you have written") { _x =>
+  val ps = Programs.list
+  if (ps.isEmpty) "You haven't written any programs yet. Try:  edit hello"
+  else Table(List("program", "run it with"), ps.map(p => List(p, s"run $p")))
+}
+
+intent(List("delete program {name}", "remove program {name}"), "delete program <name> - remove a program file") { name =>
+  Programs.delete(name)
+  s"Deleted $name."
+}

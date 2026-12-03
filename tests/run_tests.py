@@ -230,6 +230,17 @@ class OS(unittest.TestCase):
         self.s.submit('visual mode on')
         self.assertEqual([x['kind'] for x in self.s.submit('power Flashlight')][0], 'circuit')
 
+    def test_programs_in_files(self):
+        opened = []
+        self.s.on_edit = opened.append
+        self.assertIn('hello', self.say('edit hello'))
+        self.assertEqual(opened, ['hello'])
+        self.assertIn('Hello', self.say('run hello'))
+        self.assertIn('hello', self.say('programs'))
+        s2 = Session(Stream(tempfile.mktemp()))          # programs are installed apps: present after a restart
+        self.assertIsNotNone(s2.interp.globals.vars.get('Hello'))
+        self.assertIn('did not work', self.say('run nope'))
+
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))
 

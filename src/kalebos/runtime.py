@@ -68,6 +68,7 @@ class Session:
         self.intents = []
         self.theme_name = DEFAULT_THEME
         self.on_theme = None     # GUI hook
+        self.on_edit = None      # GUI hook: open the program editor on <name>
         self.visual = False      # visual mode: powering a circuit shows it working, not just text
         self.pending_power = None
         self.errors = []
@@ -76,6 +77,7 @@ class Session:
         host.install(self.interp, self)
         if load_intents:
             self.load_intents()
+        self.load_programs()
         self.replay_circuits()
 
     # ---- intent library ----
@@ -105,6 +107,64 @@ class Session:
                         self.interp.run(f.read())
                 except KalebError as e:
                     self.errors.append(f'{path}: {e}')
+
+    # ---- programs: Kaleb files you write yourself (~/.kaleb/programs/<name>.kb) ----
+    def programs_dir(self):
+        d = os.path.join(home_dir(), 'programs')
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def program_path(self, name):
+        name = re.sub(r'[^A-Za-z0-9_-]', '', str(name))
+        if not name:
+            raise KalebError('a program name is letters, digits, - and _')
+        return os.path.join(self.programs_dir(), name + '.kb')
+
+    def list_programs(self):
+        return sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(self.programs_dir(), '*.kb')))
+
+    TEMPLATE = (
+        '// {name}.kb - a Kaleb program: a circuit. Ctrl+S saves, Ctrl+R runs it, Esc closes.\n'
+        'circuit {cap} {{\n'
+        '  val go   = Button("go")\n'
+        '  val gate = Switch()\n'
+        '  Battery(5) --> gate.sig\n'
+        '  go --> gate.ctl\n'
+        '  gate --> Resistor(0.8) --> Lamp("light") --> Ground()\n'
+        '  at(2, go, 5)          // press the button at tick 2\n'
+        '}}\n')
+
+    def ensure_program(self, name):
+        p = self.program_path(name)
+        if not os.path.exists(p):
+            base = os.path.basename(p)[:-3]
+            with open(p, 'w') as f:
+                f.write(self.TEMPLATE.format(name=base, cap=base[:1].upper() + base[1:]))
+        return p
+
+    def run_program(self, name):
+        """Run a program file. If it defines circuits, switch on Main (or the last one)."""
+        p = self.program_path(name)
+        if not os.path.exists(p):
+            raise KalebError(f"no program called '{name}'. Say  programs  to list them, or  edit {name}  to create it.")
+        before = len(self.interp.circuits)
+        with open(p) as f:
+            value = self.interp.run(f.read())
+        new = self.interp.circuits[before:]
+        if new:
+            main = next((c for c in new if c.cname == 'Main'), new[-1])
+            main.power()
+            return [main] if not self.visual else [host.CircuitView(main), main]
+        return value
+
+    def load_programs(self):
+        """Your programs are installed apps: their circuits and intents exist from boot."""
+        for name in self.list_programs():
+            try:
+                with open(self.program_path(name)) as f:
+                    self.interp.run(f.read())
+            except KalebError as e:
+                self.errors.append(f'program {name}: {e}')
 
     def replay_circuits(self):
         """Rebuild the circuits you wired earlier from the Stream."""

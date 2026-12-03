@@ -86,3 +86,13 @@ Every Kaleb program is a circuit, so every program can be watched working:
   5 V, lamps light up, and each part shows its live voltage. Click it to pause.
 - A circuit that is `go live` shows the machine's real signals, updating continuously.
 - `visual mode on` makes `power <circuit>` show the animated schematic automatically; `visual mode off` goes back to text.
+
+## Writing programs in files
+
+Programs are `.kb` files in `~/.kaleb/programs/`. They load at boot, so your circuits and intents are always there.
+
+- `edit <name>` creates (from a template) or opens `<name>.kb` in the built-in editor. Ctrl+S saves, Ctrl+R saves and runs, Esc closes.
+- `run <name>` runs the file; if it defines circuits it switches on `Main` (or the last one). `see <circuit>` animates it.
+- `programs` lists them; `delete program <name>` removes one.
+
+From a terminal (`kaleb` on the installed system) `kaleb file.kb` also runs a file.
