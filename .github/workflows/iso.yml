@@ -29,7 +29,7 @@ jobs:
             -v "$PWD":/src -v "$PWD/build/apt-cache":/var/cache/apt/archives \
             -w /src debian:bookworm bash -euxc '
               apt-get update
-              apt-get install -y live-build xorriso squashfs-tools git python3 ca-certificates
+              apt-get install -y live-build xorriso squashfs-tools git python3 ca-certificates syslinux syslinux-common isolinux grub-efi-amd64-bin grub-pc-bin mtools dosfstools
               git config --global --add safe.directory /src
               cd build && ./build.sh'
           sudo chown -R "$USER" dist build/work 2>/dev/null || true
