@@ -851,6 +851,8 @@ class App(tk.Tk):
                 it.append(('bar', label, frac, txt))
         elif k == 'circuit':
             it.append(('circ', v))
+        elif k == 'chart':
+            it.append(('chart', v))
 
     def reflow(self):
         """Word-wrap items into positioned rows and redraw."""
@@ -875,6 +877,10 @@ class App(tk.Tk):
             if kind == 'bar':
                 rows.append((y, 'bar', item, None, None, 18))
                 y += self.f_mono.metrics('linespace') + 4
+                continue
+            if kind == 'chart':
+                rows.append((y, 'chart', item[1], None, None, 0))
+                y += 196
                 continue
             if kind == 'circ':
                 d = item[1]
@@ -952,6 +958,9 @@ class App(tk.Tk):
             if kind == 'circ':
                 self.draw_circuit(a, yy, vw, ind)
                 continue
+            if kind == 'chart':
+                self.draw_chart(a, yy, vw, ind)
+                continue
             if kind == 'said':
                 sc.create_text(ind + 18, yy, anchor='nw', text=a, font=font, fill=color, tags='t')
                 continue
@@ -979,6 +988,61 @@ class App(tk.Tk):
         key = id(d)
         i = self.circ_i.get(key, 0)
         return fr[min(i, len(fr) - 1)], min(i, len(fr) - 1), len(fr)
+
+    def draw_chart(self, d, y0, vw, ind, sc=None):
+        """A real chart: gridlines, one line per series (area under the first), legend and min/max labels."""
+        sc, th = sc or self.sc, self.th
+        y0 += 16
+        x0, x1, top, bot = ind + 22, vw - 30, y0 + 26, y0 + 136
+        sc.create_text(x0, y0 - 6, anchor='nw', text=d['title'] + (f"   ({d['unit']})" if d['unit'] else ''), font=self.f_title, fill=th['fg'], tags='t')
+        sc.create_polygon(rr_points(x0 - 6, top - 4, x1 + 6, bot + 6, 8), smooth=True, fill=lerp(th['glass'], '#ffffff', 0.15),
+                          outline=lerp(th['glass'], '#ffffff', 0.5), tags='t')
+        allv = [v for s in d['series'] for v in s['pts']] or [0]
+        lo, hi = min(0.0, min(allv)), max(allv + [0.0])
+        if hi - lo < 1e-6:
+            hi = lo + 1
+        for g in range(5):
+            gy = top + (bot - top) * g / 4
+            sc.create_line(x0, gy, x1, gy, fill=lerp(th['glass'], '#ffffff', 0.45), tags='t')
+            sc.create_text(x0 + 2, gy - 1, anchor='sw', text=f"{hi - (hi - lo) * g / 4:.3g}", font=self.f_small, fill=th['dim'], tags='t')
+        cols = [th['accent'], th['accent2'], th['warn'], th['good'], th['bad']]
+        style = d.get('style', 'line')
+        for si, s in enumerate(d['series']):
+            pts = s['pts']
+            if not pts:
+                continue
+            c = cols[si % len(cols)]
+            if style == 'bar':
+                n = len(pts)
+                bw = (x1 - x0) / max(n, 1)
+                for i, v in enumerate(pts):
+                    bx = x0 + i * bw
+                    by = bot - (v - lo) / (hi - lo) * (bot - top)
+                    sc.create_rectangle(bx + 2, by, bx + bw - 2, bot, fill=c, outline='', tags='t')
+                if d.get('labels'):
+                    for i, lab in enumerate(d['labels'][:n]):
+                        if n <= 14 or i % max(1, n // 12) == 0:
+                            sc.create_text(x0 + i * bw + bw / 2, bot + 8, text=lab[:8], font=self.f_small, fill=th['dim'], tags='t')
+                break
+            n = len(pts)
+            xy = [(x0 + (x1 - x0) * i / max(n - 1, 1), bot - (v - lo) / (hi - lo) * (bot - top)) for i, v in enumerate(pts)]
+            if len(xy) == 1:
+                xy = [(x0, xy[0][1]), (x1, xy[0][1])]
+            if si == 0 and len(xy) > 1:
+                sc.create_polygon([(x0, bot)] + xy + [(xy[-1][0], bot)], fill=lerp(lerp(th['glass'], '#ffffff', 0.15), c, 0.28), outline='', tags='t')
+            sc.create_line(*[q for p in xy for q in p], fill=c, width=2, smooth=len(xy) > 3, tags='t')
+            sc.create_oval(xy[-1][0] - 3, xy[-1][1] - 3, xy[-1][0] + 3, xy[-1][1] + 3, fill=c, outline='', tags='t')
+        lx = x1
+        for si, s in reversed(list(enumerate(d['series']))):
+            lab = s['name']
+            lx -= self.f_small.measure(lab) + 22
+            sc.create_rectangle(lx, y0 + 6, lx + 10, y0 + 14, fill=cols[si % len(cols)], outline='', tags='t')
+            sc.create_text(lx + 14, y0 + 3, anchor='nw', text=lab, font=self.f_small, fill=th['fg'], tags='t')
+        if d.get('labels') and style != 'bar':
+            sc.create_text(x0, bot + 8, anchor='nw', text=d['labels'][0], font=self.f_small, fill=th['dim'], tags='t')
+            sc.create_text(x1, bot + 8, anchor='ne', text=d['labels'][-1], font=self.f_small, fill=th['dim'], tags='t')
+        if d.get('note'):
+            sc.create_text(x0, bot + 22, anchor='nw', text=d['note'], font=self.f_small, fill=th['dim'], tags='t')
 
     def draw_circuit(self, d, y0, vw, ind, sc=None, frame=None, hit=None, mark=(), header=True):
         sc, th = sc or self.sc, self.th

@@ -49,6 +49,29 @@ class Card(View):
         return f'{self.title}\n{self.body}' if self.body else self.title
 
 
+class Chart(View):
+    """A time series (or categorical bars) the GUI draws as a real chart; a sparkline in plain text."""
+    kind = 'chart'
+
+    def __init__(self, title, series, unit='', labels=None, style='line', note=''):
+        self.title, self.unit, self.style, self.note = show(title), unit, style, note
+        self.series = [{'name': str(n), 'pts': [float(v) for v in pts]} for n, pts in series]
+        self.labels = [show(x) for x in (labels or [])]
+
+    def spark(self):
+        out = []
+        for s in self.series:
+            pts = s['pts'][-60:]
+            top = max(pts + [1e-9])
+            out.append(f"{s['name']:<10} " + ''.join(' \u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588'[min(8, int(max(v, 0) / top * 8))] for v in pts)
+                       + (f"  now {pts[-1]:.4g}{self.unit}  max {max(pts):.4g}{self.unit}" if pts else '  (no data)'))
+        return '\n'.join(out)
+
+    def to_dict(self):
+        return {'kind': 'chart', 'title': self.title, 'series': self.series, 'unit': self.unit, 'labels': self.labels,
+                'style': self.style, 'note': self.note, 'body': self.spark()}
+
+
 class Table(View):
     kind = 'table'
 
