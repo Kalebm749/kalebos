@@ -854,6 +854,8 @@ class App(tk.Tk):
             it.append(('circ', v))
         elif k == 'chart':
             it.append(('chart', v))
+        elif k == 'graph':
+            it.append(('graph', v))
 
     def reflow(self):
         """Word-wrap items into positioned rows and redraw."""
@@ -878,6 +880,10 @@ class App(tk.Tk):
             if kind == 'bar':
                 rows.append((y, 'bar', item, None, None, 18))
                 y += self.f_mono.metrics('linespace') + 4
+                continue
+            if kind == 'graph':
+                rows.append((y, 'graph', item[1], None, None, 0))
+                y += 330
                 continue
             if kind == 'chart':
                 rows.append((y, 'chart', item[1], None, None, 0))
@@ -929,6 +935,7 @@ class App(tk.Tk):
         sc.delete('t')
         x0, y0, x1, y1 = self.sc_rect
         vh, vw = y1 - y0, x1 - x0
+        self.graph_hits = []
         max_scroll = max(0, self.total_h - vh)
         if self.stick:
             self.scroll = max_scroll
@@ -962,6 +969,9 @@ class App(tk.Tk):
             if kind == 'chart':
                 self.draw_chart(a, yy, vw, ind)
                 continue
+            if kind == 'graph':
+                self.draw_graph(a, yy, vw)
+                continue
             if kind == 'said':
                 sc.create_text(ind + 18, yy, anchor='nw', text=a, font=font, fill=color, tags='t')
                 continue
@@ -989,6 +999,29 @@ class App(tk.Tk):
         key = id(d)
         i = self.circ_i.get(key, 0)
         return fr[min(i, len(fr) - 1)], min(i, len(fr) - 1), len(fr)
+
+    def draw_graph(self, d, y0, vw):
+        """A spatial graph: nodes laid out by a force simulation; each node is a button that runs its action."""
+        sc, th = self.sc, self.th
+        x0, x1, top, bot = 40, vw - 40, y0 + 34, y0 + 300
+        sc.create_text(x0, y0 + 4, anchor='nw', text=d['title'], font=self.f_title, fill=th['fg'], tags='t')
+        sc.create_polygon(rr_points(x0 - 12, top - 8, x1 + 12, bot + 8, 10), smooth=True, fill=lerp(th['glass'], '#ffffff', 0.12),
+                          outline=lerp(th['glass'], '#ffffff', 0.5), tags='t')
+        pad = 46
+        pos = {n['id']: (x0 + pad + n['x'] * (x1 - x0 - 2 * pad), top + 24 + n['y'] * (bot - top - 48)) for n in d['nodes']}
+        for a, b in d['edges']:
+            sc.create_line(*pos[a], *pos[b], fill=lerp(th['accent'], th['glass'], 0.4), width=2, tags='t')
+        cols = {'note': th['accent'], 'task': th['warn'], 'project': th['good']}
+        for n in d['nodes']:
+            x, y = pos[n['id']]
+            c = cols.get(n['kind'], th['accent2'])
+            sc.create_oval(x - 9, y - 9, x + 9, y + 9, fill=c, outline=lerp(c, '#ffffff', 0.7), width=2, tags='t')
+            sc.create_text(x, y + 13, anchor='n', text=n['label'], font=self.f_small, fill=th['fg'], tags='t')
+            self.graph_hits.append((id(d), y0 - 0, x, y, n.get('action', '')))
+        self.graph_y = getattr(self, 'graph_y', {})
+        self.graph_y[id(d)] = y0
+        if d.get('note'):
+            sc.create_text(x0, bot + 12, anchor='nw', text=d['note'], font=self.f_small, fill=th['dim'], tags='t')
 
     def draw_chart(self, d, y0, vw, ind, sc=None):
         """A real chart: gridlines, one line per series (area under the first), legend and min/max labels."""
@@ -1134,6 +1167,12 @@ class App(tk.Tk):
         self.after(350, self.circ_tick)
 
     def circ_click(self, e):
+        for gid, y0, gx, gy, action in getattr(self, 'graph_hits', []):
+            if action and abs(e.x - gx) < 14 and abs(e.y - gy) < 14:
+                self.entry.delete(0, 'end')
+                self.entry.insert(0, action)
+                self.on_submit()
+                return
         for (y, kind, a, f, c, ind) in self.rows:
             if kind == 'circ':
                 top = y - self.scroll

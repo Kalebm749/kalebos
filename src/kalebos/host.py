@@ -72,6 +72,64 @@ class Chart(View):
                 'style': self.style, 'note': self.note, 'body': self.spark(), 'live': self.live}
 
 
+class Graph(View):
+    """A spatial graph the GUI draws; nodes carry an `action` (an intent) that runs when you click them."""
+    kind = 'graph'
+
+    def __init__(self, title, nodes, edges, note=''):
+        import math
+        self.title, self.note = show(title), note
+        n = len(nodes)
+        pos = [[0.5 + 0.38 * math.cos(2 * math.pi * i / max(n, 1)), 0.5 + 0.38 * math.sin(2 * math.pi * i / max(n, 1))] for i in range(n)]
+        idx = {nd['id']: i for i, nd in enumerate(nodes)}
+        E = [(idx[a], idx[b]) for a, b in edges if a in idx and b in idx]
+        k = math.sqrt(1.0 / max(n, 1)) * 0.9
+        for it in range(120):                     # Fruchterman-Reingold: repel all pairs, attract along edges, cool down
+            disp = [[0.0, 0.0] for _ in range(n)]
+            for i in range(n):
+                for j in range(i + 1, n):
+                    dx, dy = pos[i][0] - pos[j][0], pos[i][1] - pos[j][1]
+                    d = max(math.hypot(dx, dy), 1e-3)
+                    f = (1.7 * k) ** 2 / d
+                    disp[i][0] += dx / d * f; disp[i][1] += dy / d * f
+                    disp[j][0] -= dx / d * f; disp[j][1] -= dy / d * f
+            for a, b in E:
+                dx, dy = pos[a][0] - pos[b][0], pos[a][1] - pos[b][1]
+                d = max(math.hypot(dx, dy), 1e-3)
+                f = d * d / k
+                disp[a][0] -= dx / d * f; disp[a][1] -= dy / d * f
+                disp[b][0] += dx / d * f; disp[b][1] += dy / d * f
+            t = 0.1 * (1 - it / 120)
+            for i in range(n):
+                d = max(math.hypot(*disp[i]), 1e-3)
+                pos[i][0] += disp[i][0] / d * min(d, t); pos[i][1] += disp[i][1] / d * min(d, t)
+        xs, ys = [p[0] for p in pos] or [0], [p[1] for p in pos] or [0]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        P = [[(pos[i][0] - x0) / max(x1 - x0, 1e-6), (pos[i][1] - y0) / max(y1 - y0, 1e-6)] for i in range(n)]
+        for _ in range(200):                      # labels need room: on screen the plane is ~3x wider than tall, so keep a minimum gap
+            moved = False
+            for i in range(n):
+                for j in range(i + 1, n):
+                    dx, dy = (P[i][0] - P[j][0]) * 3.0, P[i][1] - P[j][1]
+                    d = math.hypot(dx, dy)
+                    need = min(0.5, 1.1 / max(n, 1) ** 0.5 * 0.55)
+                    if d < need:
+                        if d < 1e-6:
+                            dx, dy, d = 0.01 * (i - j + 0.5), 0.01, 0.02
+                        push = (need - d) / 2 * 1.05
+                        P[i][0] = min(1, max(0, P[i][0] + dx / d * push / 3.0)); P[i][1] = min(1, max(0, P[i][1] + dy / d * push))
+                        P[j][0] = min(1, max(0, P[j][0] - dx / d * push / 3.0)); P[j][1] = min(1, max(0, P[j][1] - dy / d * push))
+                        moved = True
+            if not moved:
+                break
+        self.nodes = [dict(nd, x=P[i][0], y=P[i][1]) for i, nd in enumerate(nodes)]
+        self.edges = [[nodes[a]['id'], nodes[b]['id']] for a, b in E]
+
+    def to_dict(self):
+        return {'kind': 'graph', 'title': self.title, 'nodes': self.nodes, 'edges': self.edges, 'note': self.note,
+                'body': '\n'.join(f"{n['label']}  ({n.get('action', '')})" for n in self.nodes)}
+
+
 class Table(View):
     kind = 'table'
 

@@ -136,6 +136,29 @@ class App(NativeApp):
         rows = [[', '.join(f'#{i}' for i in g), 'add ' + ' '.join(f'#{i}' for i in g) + ' to project <name>'] for g in groups[:8]]
         return Table(['related events', 'group them with'], rows)
 
+    def graph(self, q=None):
+        """A map of your notes, tasks and projects, joined by what they share. Click a node to see what relates to it."""
+        from ..host import Graph
+        idx = self.session.index
+        idx.refresh()
+        kinds = ('note', 'task', 'project')
+        if q:
+            evs = [e for s, e in idx.search(q, 20) if e['kind'] in kinds + ('done',)]
+        else:
+            evs = [e for e in self.stream.visible() if e['kind'] in kinds and e['id'] > 0][-24:]
+        ids = {e['id'] for e in evs}
+        if len(ids) < 2:
+            return Card('Not enough to map', 'The map needs a few notes or tasks. Add some:  note ...   todo ...')
+        edges, seen = [], set()
+        for e in evs:
+            for sc, o, why in idx.related(e['id'], 4):
+                if o['id'] in ids and sc > 2.0 and (min(e['id'], o['id']), max(e['id'], o['id'])) not in seen:
+                    seen.add((min(e['id'], o['id']), max(e['id'], o['id'])))
+                    edges.append((e['id'], o['id']))
+        nodes = [{'id': e['id'], 'label': (e['text'] or '')[:22], 'kind': e['kind'], 'action': f"related #{e['id']}"} for e in evs]
+        self.publish('mapped', f'{len(nodes)} nodes, {len(edges)} links', nodes=len(nodes))
+        return Graph('Your map', nodes, edges, note=f'{len(nodes)} items, {len(edges)} connections. Click any item to see what relates to it.')
+
     def api(self):
         return {'search': Builtin('search', lambda q: [emap(e) for s, e in self.session.index.search(str(q), 30)]),
                 'related': Builtin('related', lambda i: [emap(e) for s, e, w in self.session.index.related(int(i), 8)]),
@@ -152,5 +175,6 @@ class App(NativeApp):
             (['browse time', 'activity', 'activity {n} days'], 'activity - how busy each day was', lambda n=None: self.browse(int(n) if n else 14)),
             (['reconstruct {when}', 'what was i doing {when}'], 'reconstruct <yesterday|today|last 3 hours> - rebuild past work', self.reconstruct),
             (['compare {a} with {b}', 'diff {a} and {b}'], 'compare <time> with <time> - what changed between two moments', self.compare),
+            (['map', 'map {q}', 'archives map'], 'map [words] - a clickable graph of how your notes and tasks relate', lambda q=None: self.graph(q)),
             (['suggest projects', 'cluster'], 'suggest projects - group related notes and tasks', self.cluster),
         ]
