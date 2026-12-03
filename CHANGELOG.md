@@ -1,6 +1,10 @@
 # Changelog
 
-## Imperial Expansion (unreleased, after 0.1)
+## 0.3.0
+
+IDE in Kaleb, self-hosted Kaleb, 33 examples, VERSION file, boot self-test, CI/release workflows, `.deb`, `update`.
+
+### Imperial Expansion (after 0.1)
 
 ### Platform
 - **Application framework** (`src/kalebos/apps/`): `NativeApp` (metadata, permissions, state, Stream publish/subscribe), a registry with capability search,

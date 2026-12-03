@@ -297,4 +297,5 @@ if __name__ == '__main__':
     import test_apps
     from test_apps import StreamBus, Registry, Apps, Language, IdeTests, ExampleTests
     from test_selfhost import SelfHost
+    from test_update import UpdateTests
     unittest.main(verbosity=1, module=sys.modules['__main__'])

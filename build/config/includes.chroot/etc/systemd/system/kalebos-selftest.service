@@ -1,0 +1,14 @@
+[Unit]
+Description=KalebOS boot self-test (only with kalebos.selftest on the kernel command line)
+ConditionKernelCommandLine=kalebos.selftest
+After=multi-user.target
+
+[Service]
+Type=oneshot
+Environment=PYTHONPATH=/usr/lib/kalebos
+StandardOutput=file:/dev/ttyS0
+StandardError=file:/dev/ttyS0
+ExecStart=/usr/bin/python3 -m kalebos.selftest
+
+[Install]
+WantedBy=multi-user.target

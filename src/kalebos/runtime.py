@@ -92,6 +92,8 @@ class Session:
         _lang.install(self)
         from . import examples as _examples
         _examples.install(self)
+        from . import update as _update
+        _update.install_intents(self)
         from . import surface as _surface
         _surface.install(self)
         _lang.guard(self)

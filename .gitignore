@@ -5,3 +5,4 @@ __pycache__/
 *.pyc
 *.iso.part*
 *.iso.sha256
+dist/

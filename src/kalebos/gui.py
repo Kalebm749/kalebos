@@ -1492,8 +1492,23 @@ class App(tk.Tk):
         threading.Thread(target=work, daemon=True).start()
 
 
+def _announce_ready(app):
+    """CI boots the ISO with `kalebos.selftest`; once the shell is up and has drawn, say so on the serial console."""
+    try:
+        with open('/proc/cmdline') as f:
+            if 'kalebos.selftest' not in f.read():
+                return
+        app.update_idletasks()
+        with open('/dev/ttyS0', 'w') as tty:
+            tty.write('KALEBOS-GUI-READY\n')
+    except OSError:
+        pass
+
+
 def main():
-    App().mainloop()
+    app = App()
+    app.after(4000, lambda: _announce_ready(app))
+    app.mainloop()
 
 
 if __name__ == '__main__':

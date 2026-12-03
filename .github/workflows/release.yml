@@ -1,0 +1,50 @@
+name: Release
+# Every v* tag is a release.
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  verify-tag:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match VERSION
+        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != VERSION $(cat VERSION)"; exit 1; }
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: python tests/run_tests.py
+  iso:
+    needs: verify-tag
+    uses: ./.github/workflows/iso.yml
+  publish:
+    needs: iso
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {name: iso, path: dist}
+      - uses: sigstore/cosign-installer@v3
+      - run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - name: Package, checksum, sign
+        run: |
+          build/make-deb.sh
+          cd dist
+          rm -f *.png *.log
+          sha256sum * | grep -v SHA256SUMS > SHA256SUMS
+          cosign sign-blob --yes --bundle SHA256SUMS.cosign.bundle SHA256SUMS
+          ls -l
+      - name: Release notes from CHANGELOG
+        run: |
+          v="$(cat VERSION)"
+          awk -v v="$v" '/^## /{p=index($0,"["v"]")||index($0," "v" ")||index($0,"v"v)} p' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "KalebOS $v" > notes.md
+          cat docs/RELEASING.md | sed -n '/^## Verify/,$p' >> notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          body_path: notes.md
+          files: dist/*
