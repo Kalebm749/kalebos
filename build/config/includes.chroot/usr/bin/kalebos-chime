@@ -1,6 +1,5 @@
 #!/bin/sh
 # Play the KalebOS boot voice once per boot.
 [ -e /run/kalebos-chimed ] && exit 0
-touch /run/kalebos-chimed
 for m in Master Speaker Headphone PCM; do amixer -q sset "$m" 85% unmute 2>/dev/null; done
-exec aplay -q /usr/share/kalebos/sounds/boot.wav
+aplay -q /usr/share/kalebos/sounds/boot.wav && touch /run/kalebos-chimed
