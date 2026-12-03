@@ -68,6 +68,7 @@ class Session:
         self.intents = []
         self.theme_name = DEFAULT_THEME
         self.on_theme = None     # GUI hook
+        self.visual = False      # visual mode: powering a circuit shows it working, not just text
         self.pending_power = None
         self.errors = []
         self.jobs = []           # background jobs: dicts with label/state
@@ -196,7 +197,7 @@ class Session:
                      + ('  \u00b7  ' + str(value.tick_n) + ' ticks' if value.powered else ''), 'body': body}]
         if isinstance(value, host.View):
             return [value.to_dict()]
-        if isinstance(value, list) and value and all(isinstance(x, (host.View, str)) for x in value):
+        if isinstance(value, list) and value and all(isinstance(x, (host.View, str)) or hasattr(x, 'cname') for x in value):
             out = []
             for x in value:
                 out += self.to_views(x)

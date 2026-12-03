@@ -223,6 +223,13 @@ class OS(unittest.TestCase):
         self.say('stop Bell')
         self.assertTrue([e for e in self.s.stream.of('system') if 'ring' in e['text']])
 
+    def test_visual_mode(self):
+        v = self.s.submit('see FullAdder')
+        self.assertEqual(v[0]['kind'], 'circuit')
+        self.assertTrue(v[0]['nodes'] and v[0]['edges'] and v[0]['frames'])
+        self.s.submit('visual mode on')
+        self.assertEqual([x['kind'] for x in self.s.submit('power Flashlight')][0], 'circuit')
+
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))
 

@@ -21,6 +21,21 @@ class View:
         raise NotImplementedError
 
 
+class CircuitView(View):
+    kind = 'circuit'
+
+    def __init__(self, circuit, live=False):
+        self.c, self.live = circuit, live
+
+    def to_dict(self):
+        d = self.c.diagram()
+        d['live'] = self.live
+        return d
+
+    def to_text(self):
+        return self.c.schematic()
+
+
 class Card(View):
     kind = 'card'
 
@@ -501,6 +516,9 @@ def install(interp, session):
         'circuit': Builtin('circuit', find_circuit),
         'circuits': Prop(lambda: list(interp.circuits)),
         'live': Builtin('live', lambda c: go_live(c)),
+        'view': Builtin('view', lambda c: CircuitView(c, c.cname in live)),
+        'visual': Prop(lambda: session.visual),
+        'setVisual': Builtin('setVisual', lambda b: setattr(session, 'visual', bool(b)) or session.visual),
         'stop': Builtin('stop', lambda c: stop_live(c)),
         'running': Prop(lambda: sorted(live)),
         'eval': Builtin('eval', lambda code: interp.run(code)),

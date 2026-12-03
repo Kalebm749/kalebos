@@ -65,10 +65,12 @@ circuit Ticker {
 }
 
 def powerTo(name: String, ticks: Option[Int]) = Kaleb.circuit(name) match {
-  case Some(c) => ticks match {
-    case Some(n) => c.power(n)
-    case None => c.power()
-  }
+  case Some(c) =>
+    val r = ticks match {
+      case Some(n) => c.power(n)
+      case None => c.power()
+    }
+    if (Kaleb.visual) List(Kaleb.view(c), r) else r
   case None => Card("No such circuit", s"Nothing called '$name'. Say  circuits  to see what's wired up.")
 }
 
@@ -126,4 +128,23 @@ intent(List("stop {name}", "cut power {name}"), "stop <circuit> - take a live ci
 intent(List("live", "live circuits"), "live - circuits currently running on the machine") { _x =>
   val r = Kaleb.running
   if (r.isEmpty) "No circuits are live. Try:  go live <name>" else Card("Live circuits", r.mkString("\n"))
+}
+
+intent(List("see {name}", "view {name}", "visual {name}", "open {name}"), "see <circuit> - watch a Kaleb program run as a live schematic") { name =>
+  Kaleb.circuit(name) match {
+    case Some(c) =>
+      if (!Kaleb.running.contains(c.name)) c.power()
+      Kaleb.view(c)
+    case None => Card("No such circuit", s"Nothing called '$name'. Say  circuits  to see what's wired up.")
+  }
+}
+
+intent(List("visual mode on", "visual on"), "visual mode on - every circuit you power is shown working") { _x =>
+  Kaleb.setVisual(true)
+  "Visual mode on. Powering a circuit now shows it as a working schematic."
+}
+
+intent(List("visual mode off", "visual off"), "visual mode off - back to text") { _x =>
+  Kaleb.setVisual(false)
+  "Visual mode off."
 }

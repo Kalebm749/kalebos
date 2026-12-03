@@ -132,7 +132,9 @@ class App(tk.Tk):
             w.bind('<Button-4>', lambda e: self.wheel(-3))
             w.bind('<Button-5>', lambda e: self.wheel(3))
             w.bind('<MouseWheel>', lambda e: self.wheel(-3 if e.delta > 0 else 3))
-        self.sc.bind('<Button-1>', lambda e: (self.entry.focus_set(), 'break')[1])
+        self.circ_i, self.circ_pause = {}, set()
+        self.sc_rect = None
+        self.sc.bind('<Button-1>', lambda e: (self.circ_click(e), 'break')[1])
         self.cv.bind('<Button-1>', self.on_click)
         self.cv.bind('<B1-Motion>', self.on_click)
         self.cv.bind('<Configure>', lambda e: self._debounce_layout())
@@ -143,6 +145,7 @@ class App(tk.Tk):
         self.render()
         self.on_key()
         self.tick()
+        self.circ_tick()
         self.poll()
         self.after(150, self.grab_focus)
 
@@ -543,6 +546,8 @@ class App(tk.Tk):
         elif k == 'bars':
             for label, frac, txt in v['rows']:
                 it.append(('bar', label, frac, txt))
+        elif k == 'circuit':
+            it.append(('circ', v))
 
     def reflow(self):
         """Word-wrap items into positioned rows and redraw."""
@@ -567,6 +572,13 @@ class App(tk.Tk):
             if kind == 'bar':
                 rows.append((y, 'bar', item, None, None, 18))
                 y += self.f_mono.metrics('linespace') + 4
+                continue
+            if kind == 'circ':
+                d = item[1]
+                nr = max([n['row'] for n in d['nodes']] or [0]) + 1
+                h = 34 + nr * 46 + 14
+                rows.append((y, 'circ', d, None, None, h))
+                y += h + 10
                 continue
             font, color, ind = F[kind]
             ls = font.metrics('linespace')
@@ -634,6 +646,9 @@ class App(tk.Tk):
                                   outline='', stipple='gray50', tags='t')
                 sc.create_text(bx1 + 14, yy, anchor='nw', text=txt, font=self.f_mono, fill=th['fg'], tags='t')
                 continue
+            if kind == 'circ':
+                self.draw_circuit(a, yy, vw, ind)
+                continue
             if kind == 'said':
                 sc.create_text(ind + 18, yy, anchor='nw', text=a, font=font, fill=color, tags='t')
                 continue
@@ -644,6 +659,101 @@ class App(tk.Tk):
             ty = (vh - h) * (self.scroll / max(1, max_scroll))
             sc.create_polygon(rr_points(vw - 8, ty + 4, vw - 3, ty + h - 4, 2), smooth=True,
                               fill=lerp(th['rim'][1], '#ffffff', 0.35), outline='', tags='t')
+
+    GLYPH = {'Battery': '\u26a1', 'Ground': '\u23da', 'Lamp': '\u25ef', 'Out': '\u25b7', 'Clock': '\u223f',
+             'Sense': '\u25c9', 'Act': '\u2699', 'Button': '\u25a3', 'Not': '\u00ac', 'And': '&', 'Or': '\u22651',
+             'Xor': '\u2295', 'Switch': '\u2438', 'Counter': '#', 'Latch': 'SR', 'FlipFlop': 'D'}
+
+    def circ_frame(self, d):
+        """The voltages to show right now: live from the machine, or the recorded run, looped."""
+        if d.get('live'):
+            c = self.session.interp.globals.vars.get(d['name'])
+            if c is not None and hasattr(c, 'state'):
+                return c.state(), -1, 0
+        fr = d['frames']
+        if not fr:
+            return [0.0] * len(d['nodes']), 0, 0
+        key = id(d)
+        i = self.circ_i.get(key, 0)
+        return fr[min(i, len(fr) - 1)], min(i, len(fr) - 1), len(fr)
+
+    def draw_circuit(self, d, y0, vw, ind):
+        sc, th = self.sc, self.th
+        volts, i, n = self.circ_frame(d)
+        nodes = d['nodes']
+        ncols = max([nd['col'] for nd in nodes] or [0]) + 1
+        left, top = ind + 22, y0 + 30
+        avail = vw - left - 40
+        bw, bh = max(58, min(88, avail / ncols - 20)), 30
+        gap = max(14, min(90, (avail - bw) / max(ncols - 1, 1) - bw)) if ncols > 1 else 40
+        pos = {nd['id']: (left + nd['col'] * (bw + gap), top + nd['row'] * 46) for nd in nodes}
+        hot, cold = th['warn'], lerp(th['glass'], '#ffffff', 0.35)
+        # header
+        state = 'LIVE' if d.get('live') else (f"tick {i}/{n - 1}" + ('  \u23f8' if id(d) in self.circ_pause else '  \u25b6') if n else 'idle')
+        sc.create_text(ind + 18, y0 + 4, anchor='nw', text=f"\u26a1 {d['name']}", font=self.f_title, fill=th['accent'], tags='t')
+        sc.create_text(vw - 30, y0 + 6, anchor='ne', text=state + '   (click to pause)', font=self.f_small, fill=th['dim'], tags='t')
+        # wires first
+        for a, b in d['edges']:
+            ax, ay = pos[a][0] + bw, pos[a][1] + bh / 2
+            bx, by = pos[b][0], pos[b][1] + bh / 2
+            v = volts[a] if a < len(volts) else 0
+            on = v >= 2.5
+            mid = (ax + bx) / 2 if bx > ax else ax + 12
+            pts = [ax, ay, mid, ay, mid, by, bx, by] if bx > ax else [ax, ay, ax + 12, ay, ax + 12, by - 22, bx - 12, by - 22, bx - 12, by, bx, by]
+            col = lerp(cold, hot, min(1, v / 5)) if v > 0 else lerp(th['glass'], '#000000', 0.15)
+            if on:
+                sc.create_line(*pts, fill=lerp(hot, '#ffffff', 0.2), width=7, stipple='gray25', tags='t')
+            sc.create_line(*pts, fill=col, width=3 if on else 2, tags='t')
+        for nd in nodes:
+            x, y = pos[nd['id']]
+            v = volts[nd['id']] if nd['id'] < len(volts) else 0
+            on = v >= 2.5
+            k = nd['kind']
+            lamp = k in ('Lamp', 'Act')
+            if lamp and on:
+                sc.create_oval(x - 6, y - 8, x + bw + 6, y + bh + 8, fill=th['warn'], outline='', stipple='gray25', tags='t')
+            fill = lerp(th['glass'], th['warn'], 0.55) if (lamp and on) else lerp(th['glass'], '#ffffff', 0.12 if on else 0.04)
+            sc.create_polygon(rr_points(x, y, x + bw, y + bh, 9), smooth=True, fill=fill,
+                              outline=hot if on else lerp(th['glass'], '#ffffff', 0.3), width=2 if on else 1, tags='t')
+            sc.create_polygon(rr_points(x + 4, y + 2, x + bw - 4, y + 9, 3), smooth=True, fill='#ffffff', outline='', stipple='gray12', tags='t')
+            g = self.GLYPH.get(k, '')
+            tx = x + 7
+            if g:
+                sc.create_text(tx, y + bh / 2, anchor='w', text=g, font=self.f_small_b, fill=th['fg'], tags='t')
+                tx += 17
+            room = max(3, int((x + bw - tx - 2) / 6.2))
+            nm = nd['name'] if len(nd['name']) <= room else nd['name'][:room - 1] + '\u2026'
+            sc.create_text(tx, y + bh / 2 - 6, anchor='w', text=nm, font=self.f_small, fill=th['fg'], tags='t')
+            sc.create_text(tx, y + bh / 2 + 7, anchor='w', text=f'{v:g}V', font=self.f_small, fill=hot if on else th['dim'], tags='t')
+
+    def circ_tick(self):
+        """Advance every visible circuit animation one tick (and redraw while one is moving)."""
+        moving = False
+        for (y, kind, a, f, c, ind) in self.rows:
+            if kind != 'circ':
+                continue
+            if a.get('live'):
+                moving = True
+            elif a['frames'] and id(a) not in self.circ_pause:
+                i = self.circ_i.get(id(a), 0) + 1
+                self.circ_i[id(a)] = 0 if i >= len(a['frames']) + 3 else i      # hold the last frame a moment, then loop
+                moving = True
+        if moving and self.sc_rect:
+            self.draw_stream()
+        self.after(350, self.circ_tick)
+
+    def circ_click(self, e):
+        for (y, kind, a, f, c, ind) in self.rows:
+            if kind == 'circ':
+                top = y - self.scroll
+                if top <= e.y <= top + 34 + (max(n['row'] for n in a['nodes']) + 1) * 46 + 14:
+                    if id(a) in self.circ_pause:
+                        self.circ_pause.discard(id(a))
+                    else:
+                        self.circ_pause.add(id(a))
+                    self.draw_stream()
+                    return
+        self.entry.focus_set()
 
     def wheel(self, n):
         self.stick = False

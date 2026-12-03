@@ -77,3 +77,12 @@ Two extra parts connect a circuit to the real computer:
 Simulating a circuit (`power X`) is always safe: `Sense` is driven with `at(t, part, v)` and `Act` only records what it would do.
 Only `go live X` wires it to the real machine (one tick per second); `stop X` cuts it off; `live` lists running circuits.
 See `examples/live.kb`.
+
+## Visual mode
+
+Every Kaleb program is a circuit, so every program can be watched working:
+
+- `see <circuit>` (or `view`, `open`) draws the schematic and animates the recorded run: wires glow copper while they carry
+  5 V, lamps light up, and each part shows its live voltage. Click it to pause.
+- A circuit that is `go live` shows the machine's real signals, updating continuously.
+- `visual mode on` makes `power <circuit>` show the animated schematic automatically; `visual mode off` goes back to text.

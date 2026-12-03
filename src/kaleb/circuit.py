@@ -237,6 +237,7 @@ class Circuit:
         self.stimuli = {}                 # tick -> [(comp, volts)]
         self.hist = {}                    # comp -> [values per tick]
         self.events = []
+        self.trace = []
         self.powered = False
         self.subs = []
         self.label = None
@@ -269,6 +270,7 @@ class Circuit:
     # --- simulation
     def reset(self):
         self.tick_n, self.events, self.hist, self.powered = 0, [], {}, False
+        self.trace = []
         for c in self.comps:
             c.out, c.st = 0.0, {}
         return self
@@ -291,6 +293,8 @@ class Circuit:
         for c in self.comps:
             if c.kind in OBSERVED or c.kind in SOURCES_SHOWN or c.kind == 'Counter':
                 self.hist.setdefault(c, []).append(c.out)
+        if len(self.trace) < 600:
+            self.trace.append([c.out for c in self.comps])
         self.tick_n += 1
         return changed
 
@@ -341,6 +345,41 @@ class Circuit:
             if c.name == name:
                 return c
         raise KalebError(f'no part called {name!r} in {self.cname}')
+
+    # --- visual mode
+    def diagram(self):
+        """Layout + recorded frames, as plain data (the GUI animates it)."""
+        comps = self.comps
+        idx = {id(c): i for i, c in enumerate(comps)}
+        preds = [[idx[id(s)] for s in c.ins if s is not None and id(s) in idx] for c in comps]
+        depth = [0] * len(comps)
+        for _ in range(len(comps) + 1):            # longest-path relaxation; back edges (feedback) stop at the limit
+            moved = False
+            for i, ps in enumerate(preds):
+                for p in ps:
+                    if depth[i] < depth[p] + 1 and depth[p] + 1 <= len(comps):
+                        if depth[p] < i or depth[p] + 1 <= max(depth):    # keeps feedback loops from running away
+                            depth[i] = depth[p] + 1
+                            moved = True
+            if not moved:
+                break
+        cap = max([d for d in depth if d < len(comps)] or [0])
+        depth = [min(d, cap) for d in depth]
+        cols = {}
+        for i, d in enumerate(depth):
+            cols.setdefault(d, []).append(i)
+        row = {}
+        for d in sorted(cols):
+            ordered = sorted(cols[d], key=lambda i: (sum(row.get(p, 0) for p in preds[i]) / len(preds[i])) if preds[i] else i)
+            for r, i in enumerate(ordered):
+                row[i] = r
+        nodes = [{'id': i, 'name': c.name, 'kind': c.kind, 'col': depth[i], 'row': row[i]} for i, c in enumerate(comps)]
+        edges = [(p, i) for i, ps in enumerate(preds) for p in ps]
+        return {'kind': 'circuit', 'name': self.cname, 'nodes': nodes, 'edges': edges,
+                'frames': [[round(v, 2) for v in fr] for fr in self.trace], 'events': self.events[:12]}
+
+    def state(self):
+        return [round(c.out, 2) for c in self.comps]
 
     # --- display
     def scope(self):
