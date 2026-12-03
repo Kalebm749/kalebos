@@ -1,0 +1,59 @@
+circuit Flashlight {
+  val cell = Battery(5)
+  val sw   = Button("switch")
+  val gate = Switch()
+  cell --> gate.sig
+  sw   --> gate.ctl
+  gate --> Resistor(0.8) --> Lamp("bulb") --> Ground()
+  at(3, sw, 5)
+  at(8, sw, 0)
+}
+println(Flashlight.power(14))
+
+circuit HalfAdder {
+  val a = In("a")
+  val b = In("b")
+  val x = Xor()
+  val c = And()
+  (a, b) --> x
+  (a, b) --> c
+  x --> Out("sum")
+  c --> Out("carry")
+  at(2, a, 5); at(5, b, 5); at(8, a, 0)
+}
+println(HalfAdder.power(12).scope)
+
+circuit FullAdder {
+  val a = In("a"); val b = In("b"); val cin = In("cin")
+  val h1 = HalfAdder()
+  val h2 = HalfAdder()
+  (a, b) --> h1
+  (h1.sum, cin) --> h2
+  val co = Or()
+  (h1.carry, h2.carry) --> co
+  h2.sum --> Out("sum")
+  co --> Out("cout")
+  at(1, a, 5); at(1, b, 5); at(1, cin, 5)
+}
+println(FullAdder.power(14).scope)
+
+circuit Ticker {
+  Clock(1) --> Counter(7) --> Probe("count")
+}
+println(Ticker.power(12).scope)
+
+circuit Latchy {
+  val s = Button("set"); val r = Button("reset")
+  val l = Latch()
+  s --> l.s
+  r --> l.r
+  l --> Lamp("memory")
+  at(2, s, 5); at(3, s, 0); at(7, r, 5); at(8, r, 0)
+}
+println(Latchy.power(12).scope)
+
+circuit Smooth {
+  Clock(4) --> Capacitor(3) --> Probe("rc")
+}
+println(Smooth.power(16).scope)
+println(Flashlight.schematic)

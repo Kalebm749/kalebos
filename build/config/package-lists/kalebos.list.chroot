@@ -1,0 +1,44 @@
+# --- base system ---
+systemd-sysv
+dbus
+libpam-systemd
+live-boot
+live-config
+live-config-systemd
+sudo
+procps
+iproute2
+iputils-ping
+ca-certificates
+apt-utils
+less
+kmod
+# --- networking: NetworkManager does DHCP on cables and Wi-Fi from the Lens ---
+network-manager
+wpasupplicant
+wireless-regdb
+iw
+rfkill
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-brcm80211
+firmware-misc-nonfree
+# --- graphics: a bare X server, no desktop environment, no window manager ---
+xserver-xorg-core
+xserver-xorg-legacy
+xserver-xorg-input-libinput
+xserver-xorg-video-vmware
+xserver-xorg-video-fbdev
+xinit
+x11-xserver-utils
+fonts-dejavu-core
+# --- runtime for Kaleb and the shell ---
+python3
+python3-tk
+# --- hypervisor guest tools (VMware; VirtualBox works through the stock kernel drivers) ---
+open-vm-tools
+open-vm-tools-desktop
+plymouth
+plymouth-themes
+alsa-utils

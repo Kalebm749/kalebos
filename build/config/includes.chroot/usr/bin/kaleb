@@ -1,0 +1,3 @@
+#!/bin/sh
+# The Kaleb language: `kaleb` (REPL), `kaleb file.kb`, `kaleb -e 'expr'`
+PYTHONPATH=/usr/lib/kalebos exec python3 -m kaleb "$@"

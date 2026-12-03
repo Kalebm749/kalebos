@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+chmod 755 /usr/bin/kaleb /usr/bin/kalebos-session
+python3 -m compileall -q /usr/lib/kalebos || true
+systemctl enable NetworkManager || true
+cat > /etc/os-release <<OS
+PRETTY_NAME="KalebOS 0.1"
+NAME="KalebOS"
+VERSION_ID="0.1"
+VERSION="0.1 (Debian 12 base)"
+VERSION_CODENAME=bookworm
+ID=kalebos
+ID_LIKE=debian
+HOME_URL="https://example.invalid/kalebos"
+OS
+echo kalebos > /etc/hostname
+chmod 755 /usr/bin/kalebos-chime
+systemctl enable kalebos-chime.service || true
+plymouth-set-default-theme kalebos || true
+update-initramfs -u || true

@@ -1,0 +1,276 @@
+"""Session: ties the Stream, the Kaleb interpreter and the intent library together."""
+import difflib
+import glob
+import os
+import re
+import subprocess
+import threading
+
+from kaleb import Interpreter, KalebError
+from kaleb.values import KFunc, Builtin, show
+
+from . import host
+from .themes import THEMES, DEFAULT_THEME
+from .stream import Stream, PastReadOnly, home_dir
+
+INTENT_DIRS = [os.environ.get('KALEBOS_INTENTS', ''),
+               os.path.join(os.path.dirname(__file__), 'intents'),
+               '/usr/share/kalebos/intents']
+
+
+class Intent:
+    def __init__(self, patterns, help, fn):
+        self.patterns, self.help, self.fn = patterns, help, fn
+        self.regexes = [self._compile(p) for p in patterns]
+        # group index (1-based) of any {secret} placeholder, per pattern
+        self.secret_idx = [([n for n in re.findall(r'\{(\w+)\}', p)].index('secret') + 1
+                            if '{secret}' in p else None) for p in patterns]
+        self.literal = max(len(re.sub(r'\{\w+\}', '', p)) for p in patterns)
+
+    @staticmethod
+    def _compile(pat):
+        parts = re.split(r'(\{\w+\})', pat.strip())
+        rx = []
+        ph = [i for i, p in enumerate(parts) if re.fullmatch(r'\{\w+\}', p)]
+        for i, p in enumerate(parts):
+            if i in ph:
+                rx.append('(.+)' if i == ph[-1] else '(.+?)')
+            else:
+                rx.append(r'\s+'.join(re.escape(w) for w in p.split()) if p.strip() else r'\s*')
+                if p[:1].isspace() and i > 0: rx[-1] = r'\s+' + rx[-1].lstrip()
+                if p[-1:].isspace(): rx[-1] += r'\s+'
+        return re.compile('^' + ''.join(rx) + '$', re.I)
+
+    def redact(self, text):
+        """Replace {secret} captures so passwords never reach the Stream."""
+        for rx, si in zip(self.regexes, self.secret_idx):
+            m = rx.match(text)
+            if m and si:
+                a, b = m.span(si)
+                return text[:a] + '\u2022\u2022\u2022\u2022' + text[b:]
+        return text
+
+    def match(self, text):
+        for rx in self.regexes:
+            m = rx.match(text)
+            if m:
+                return [g.strip() for g in m.groups()]
+        return None
+
+
+class Session:
+    THEMES = THEMES
+
+    def __init__(self, stream=None, load_intents=True):
+        self.stream = stream or Stream()
+        self.out_buffer = []
+        self.interp = Interpreter(out=self.out_buffer.append)
+        self.intents = []
+        self.theme_name = DEFAULT_THEME
+        self.on_theme = None     # GUI hook
+        self.pending_power = None
+        self.errors = []
+        self.jobs = []           # background jobs: dicts with label/state
+        self.job_lock = threading.Lock()
+        host.install(self.interp, self)
+        if load_intents:
+            self.load_intents()
+        self.replay_circuits()
+
+    # ---- intent library ----
+    def define_intent(self, pattern, help='', fn=None):
+        """intent("pattern", "help") { args => ... }  (curried, like Scala)"""
+        if isinstance(help, KFunc):
+            fn, help = help, ''
+        if fn is None:
+            return Builtin('intent', lambda f: self.define_intent(pattern, help, f))
+        pats = list(pattern) if isinstance(pattern, list) else [pattern]
+        self.intents = [i for i in self.intents if i.patterns != pats]
+        self.intents.append(Intent(pats, help, fn))
+        self.intents.sort(key=lambda i: -i.literal)
+        return None
+
+    def load_intents(self):
+        seen = set()
+        dirs = [d for d in INTENT_DIRS if d] + [os.path.join(home_dir(), 'intents')]
+        for d in dirs:
+            for path in sorted(glob.glob(os.path.join(d, '*.kb'))):
+                key = os.path.basename(path)
+                if key in seen and d != dirs[-1]:
+                    continue
+                seen.add(key)
+                try:
+                    with open(path) as f:
+                        self.interp.run(f.read())
+                except KalebError as e:
+                    self.errors.append(f'{path}: {e}')
+
+    def replay_circuits(self):
+        """Rebuild the circuits you wired earlier from the Stream."""
+        for e in self.stream.of('circuit'):
+            try:
+                self.interp.run(e['text'])
+            except KalebError as ex:
+                self.errors.append(f"circuit event {e['id']}: {ex}")
+
+    def usage_list(self):
+        return [(i.patterns[0], i.help) for i in self.intents]
+
+    # ---- UI hooks ----
+    def set_theme(self, name):
+        if name not in self.THEMES:
+            raise KalebError('unknown theme; try: ' + ', '.join(self.THEMES))
+        self.theme_name = name
+        if self.on_theme:
+            self.on_theme(name)
+        return name
+
+    # ---- background jobs (installs, upgrades ...) ----
+    def start_job(self, label, steps):
+        steps = [[str(a) for a in s] for s in steps]
+        job = {'label': label, 'state': 'running', 'started': __import__('time').time()}
+        with self.job_lock:
+            self.jobs.append(job)
+
+        def work():
+            tail = ''
+            ok = True
+            for s in steps:
+                code, out = host.run_args(host.priv(s), timeout=3600)
+                if code != 0:
+                    ok, tail = False, '\n'.join(out.splitlines()[-4:])
+                    break
+            job['state'] = 'done' if ok else 'failed'
+            msg = f'\u2713 {label}' if ok else f'\u2717 {label} failed\n{tail}'
+            self.stream.emit('system', msg, force=True)
+
+        threading.Thread(target=work, daemon=True).start()
+        return label
+
+    def running_jobs(self):
+        with self.job_lock:
+            return [j for j in self.jobs if j['state'] == 'running']
+
+    def request_power(self, cmd):
+        self.pending_power = cmd
+        if os.environ.get('KALEBOS_DRYRUN'):
+            return
+        for c in (['systemctl', cmd], ['sudo', '-n', 'systemctl', cmd], [cmd]):
+            try:
+                subprocess.Popen(c)
+                return
+            except OSError:
+                continue
+
+    # ---- suggestions ----
+    def suggest(self, text, n=4):
+        t = text.strip().lower()
+        if not t:
+            return []
+        scored = []
+        for i in self.intents:
+            for p in i.patterns:
+                lit = re.sub(r'\{\w+\}', '', p).strip().lower()
+                first = p.split()[0].lower()
+                if p.lower().startswith(t) or lit.startswith(t):
+                    scored.append((0, i.patterns[0], i.help))
+                    break
+                if t.split()[0] == first:
+                    scored.append((1, i.patterns[0], i.help))
+                    break
+                if difflib.SequenceMatcher(None, t.split()[0], first).ratio() > 0.7:
+                    scored.append((2, i.patterns[0], i.help))
+                    break
+        scored.sort()
+        return [(p, h) for _, p, h in scored[:n]]
+
+    # ---- evaluation ----
+    def to_views(self, value):
+        if value is None:
+            return []
+        if hasattr(value, 'cname') and hasattr(value, 'schematic'):      # a Kaleb circuit
+            body = value.schematic()
+            if value.powered:
+                body += '\n\n' + value.scope()
+            return [{'kind': 'card', 'title': f'\u26a1 {value.cname}  \u00b7  {len(value.comps)} parts'
+                     + ('  \u00b7  ' + str(value.tick_n) + ' ticks' if value.powered else ''), 'body': body}]
+        if isinstance(value, host.View):
+            return [value.to_dict()]
+        if isinstance(value, list) and value and all(isinstance(x, (host.View, str)) for x in value):
+            out = []
+            for x in value:
+                out += self.to_views(x)
+            return out
+        if isinstance(value, str):
+            return [{'kind': 'text', 'text': value}] if value else []
+        return [{'kind': 'text', 'text': show(value)}]
+
+    def submit(self, text):
+        """Handle one line from the user. Returns a list of view dicts."""
+        text = text.strip()
+        if not text:
+            return []
+        shown = text
+        for it in self.intents:
+            if it.match(text) is not None:
+                shown = it.redact(text)
+                break
+        self.stream.emit('said', shown)
+        views = self._dispatch(text)
+        self.stream.emit('result', ' / '.join(self._view_text(v) for v in views)[:400],
+                         data={'views': views})
+        return views
+
+    @staticmethod
+    def _view_text(v):
+        return host.view_from_dict(v).to_text() if v['kind'] != 'text' else v['text']
+
+    def _dispatch(self, text):
+        self.out_buffer.clear()
+        try:
+            for it in self.intents:
+                args = it.match(text)
+                if args is not None:
+                    return self._run_intent(it, args)
+            # not an intent: treat it as Kaleb code
+            try:
+                v = self.interp.run(text)
+            except KalebError as code_err:
+                if self._looks_like_code(text):
+                    return [{'kind': 'card', 'title': 'Kaleb error', 'body': str(code_err)}]
+                return self._unknown(text)
+            if re.match(r'^(circuit|component)\s+\w+', text):
+                self.stream.emit('circuit', text)        # circuits live on the Stream: rewindable, branchable
+            views = self.to_views(v)
+            printed = ''.join(self.out_buffer).rstrip('\n')
+            if printed:
+                views.insert(0, {'kind': 'text', 'text': printed})
+            return views or [{'kind': 'text', 'text': 'ok'}]
+        except PastReadOnly as e:
+            return [{'kind': 'card', 'title': 'The past is read-only', 'body': str(e)}]
+
+    @staticmethod
+    def _looks_like_code(text):
+        return bool(re.search(r'[=()\[\]{}+*/<>]|^(val|var|def|class|object|for|if|while)\b', text))
+
+    def _unknown(self, text):
+        sug = self.suggest(text, 3)
+        body = "I don't know how to \"%s\" yet." % text
+        if sug:
+            body += '\n\nDid you mean:\n' + '\n'.join(f'  {p}' for p, _ in sug)
+        body += '\n\nSay "help" to see everything I understand.'
+        return [{'kind': 'card', 'title': 'Hmm', 'body': body}]
+
+    def _run_intent(self, it, args):
+        fn = it.fn
+        n = len(fn.params) if isinstance(fn, KFunc) and fn.params is not None else len(args)
+        args = (list(args) + [None] * n)[:n]
+        try:
+            v = self.interp.call(fn, *args)
+        except KalebError as e:
+            return [{'kind': 'card', 'title': 'That did not work', 'body': str(e)}]
+        views = self.to_views(v)
+        printed = ''.join(self.out_buffer).rstrip('\n')
+        if printed:
+            views.insert(0, {'kind': 'text', 'text': printed})
+        return views

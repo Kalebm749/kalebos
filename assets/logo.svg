@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="240" viewBox="0 0 760 240">
+  <defs>
+    <radialGradient id="orb" cx="0.38" cy="0.28" r="0.85">
+      <stop offset="0" stop-color="#b6f0c0"/><stop offset="0.45" stop-color="#3a9456"/>
+      <stop offset="1" stop-color="#0c2a17"/>
+    </radialGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f6c99a"/><stop offset="0.5" stop-color="#b87333"/><stop offset="1" stop-color="#5a300f"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.85"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.55" stop-color="#7fe0a0" stop-opacity="0.45"/><stop offset="1" stop-color="#7fe0a0" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <circle cx="120" cy="120" r="118" fill="url(#glow)"/>
+  <circle cx="120" cy="120" r="92" fill="url(#ring)"/>
+  <circle cx="120" cy="120" r="80" fill="url(#orb)"/>
+  <ellipse cx="108" cy="82" rx="54" ry="30" fill="url(#gloss)"/>
+  <path d="M60 140 Q120 205 180 140" fill="none" stroke="#c9ffd6" stroke-opacity="0.35" stroke-width="6" stroke-linecap="round"/>
+  <text x="248" y="148" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="104" fill="#3d1d08" fill-opacity="0.7" transform="translate(3,4)">KalebOS</text>
+  <text x="248" y="148" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="104" fill="#fbf1de">KalebOS</text>
+  <rect x="252" y="162" width="440" height="6" rx="3" fill="url(#ring)"/>
+</svg>

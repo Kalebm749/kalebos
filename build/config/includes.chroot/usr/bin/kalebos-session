@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs inside X as the whole desktop: no window manager, just the KalebOS shell.
+export KALEBOS_KIOSK=1
+export PYTHONPATH=/usr/lib/kalebos
+xsetroot -solid '#0b0f17' 2>/dev/null
+xset s off -dpms s noblank 2>/dev/null
+xrandr --auto 2>/dev/null
+# hypervisor integration (auto-resize, clipboard)
+command -v vmware-user-suid-wrapper >/dev/null 2>&1 && vmware-user-suid-wrapper &
+(/usr/bin/kalebos-chime &) 2>/dev/null
+exec python3 -m kalebos.gui

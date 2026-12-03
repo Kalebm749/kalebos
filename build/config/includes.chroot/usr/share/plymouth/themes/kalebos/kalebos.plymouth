@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=KalebOS
+Description=KalebOS boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/kalebos
+ScriptFile=/usr/share/plymouth/themes/kalebos/kalebos.script

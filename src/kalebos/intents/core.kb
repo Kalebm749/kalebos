@@ -1,0 +1,74 @@
+// KalebOS core intents. Intents are written in Kaleb itself: you can read them,
+// change them, and add your own in ~/.kaleb/intents/*.kb
+
+intent(List("help", "what can you do", "intents"), "help - everything I understand") { _x =>
+  Table(List("say", "to"), Kaleb.intents.map { case (p, h) => List(p, h) })
+}
+
+intent("about", "about - what is this thing") { _x =>
+  Card("KalebOS " + Kaleb.version,
+    "There are no files, windows or menus here.\n" +
+    "You say what you want. Everything you do lives on one Stream that you can\n" +
+    "search, rewind and branch. Anything that isn't an intent is Kaleb code.\n\n" +
+    "Try:  note buy milk  |  todo call mom  |  status  |  rewind 5 minutes  |  learn")
+}
+
+intent(List("time", "clock", "date", "what time is it"), "time - the time and date") { _x =>
+  Card(Time.time, Time.date)
+}
+
+intent("learn", "learn - a 30 second tour of the Kaleb language") { _x =>
+  Card("Kaleb in 30 seconds",
+    "Kaleb programs are circuits: say  learn circuits  (and  power flashlight  to see one run).\n" +
+    "It is also a Scala-flavoured language. Type any of these straight into the bar:\n\n" +
+    "  1 + 2 * 3\n" +
+    "  val xs = List(1, 2, 3, 4)\n" +
+    "  xs.map(_ * 2).filter(_ > 2)\n" +
+    "  case class P(x: Int, y: Int)\n" +
+    "  P(1, 2).copy(y = 9)\n" +
+    "  (1 to 5).map(i => i * i).sum\n" +
+    "  for (i <- 1 to 3) yield s\"item $i\"\n\n" +
+    "Teach the OS new tricks by writing intents in ~/.kaleb/intents/mine.kb:\n\n" +
+    "  intent(\"hello {name}\", \"greet someone\") { name => s\"Hello, $name!\" }")
+}
+
+intent("theme {name}", "theme <name> - aero, copper, forest, sky") { name =>
+  UI.theme(name.toLowerCase)
+  s"Theme: $name"
+}
+
+intent("themes", "themes - list color themes") { _x => "Themes: " + UI.themes.mkString(", ") }
+
+intent("sh {cmd}", "sh <command> - run a raw Linux command") { cmd =>
+  Card("$ " + cmd, Sys.sh(cmd))
+}
+
+intent("read {path}", "read <path> - look at a text file") { path =>
+  Card(path, Sys.read(path))
+}
+
+intent(List("shutdown", "power off", "poweroff"), "shutdown - power off (say 'shutdown now')") { _x =>
+  Card("Power off?", "Say  shutdown now  to confirm.")
+}
+intent(List("shutdown now", "power off now"), "shutdown now - power off immediately") { _x =>
+  Sys.poweroff()
+  "Goodbye."
+}
+intent(List("restart", "reboot"), "restart - reboot (say 'restart now')") { _x =>
+  Card("Restart?", "Say  restart now  to confirm.")
+}
+intent(List("restart now", "reboot now"), "restart now - reboot immediately") { _x =>
+  Sys.reboot()
+  "Restarting..."
+}
+
+intent(List("install kalebos", "install to disk", "install os"), "install kalebos - put KalebOS on this computer's disk") { _x =>
+  if (Sys.isLive)
+    Card("Install KalebOS",
+      "You're running from the live image. To install:\n\n" +
+      "  1. Reboot and pick \"Install\" from the boot menu.\n" +
+      "  2. Follow the installer; it copies this system to disk.\n\n" +
+      "Your Stream is not copied. It starts fresh on the installed system.")
+  else
+    "KalebOS is already installed on this machine."
+}

@@ -1,0 +1,77 @@
+// Software: install anything from the Debian archive, by name.
+// Installs run in the background; the Stream tells you when they finish.
+
+def goodName(p: String) = p.matches("[a-z0-9][a-z0-9+.\\-]*")
+def names(s: String) = s.split(" ").toList.filter(_.nonEmpty)
+def needNet() = if (Sys.online) None else Some(Card("No internet yet",
+  "Connect first:  wifi scan   then   wifi connect <network> password <pw>\nWired connections come up on their own."))
+
+intent(List("install {pkgs}", "get {pkgs}"), "install <package> - install software from Debian") { pkgs =>
+  val ps = names(pkgs)
+  needNet() match {
+    case Some(c) => c
+    case None =>
+      if (ps.isEmpty || ps.exists(p => !goodName(p))) "Package names use only a-z 0-9 + - ."
+      else {
+        Sys.job("install " + ps.mkString(" "),
+          List(List("apt-get", "update"), List("apt-get", "install", "-y") ++ ps))
+        Card("Installing " + ps.mkString(", "), "Working in the background. I'll tell you here when it's done.\nUse it from the bar with:  sh <program>")
+      }
+  }
+}
+
+intent(List("remove {pkgs}", "uninstall {pkgs}"), "remove <package> - uninstall software") { pkgs =>
+  val ps = names(pkgs)
+  if (ps.isEmpty || ps.exists(p => !goodName(p))) "Package names use only a-z 0-9 + - ."
+  else {
+    Sys.job("remove " + ps.mkString(" "), List(List("apt-get", "remove", "-y") ++ ps))
+    Card("Removing " + ps.mkString(", "), "Working in the background.")
+  }
+}
+
+intent(List("update", "refresh software"), "update - refresh the software catalogue") { _x =>
+  needNet() match {
+    case Some(c) => c
+    case None =>
+      Sys.job("update catalogue", List(List("apt-get", "update")))
+      "Refreshing the catalogue in the background."
+  }
+}
+
+intent(List("upgrade", "upgrade everything"), "upgrade - update all installed software") { _x =>
+  needNet() match {
+    case Some(c) => c
+    case None =>
+      Sys.job("upgrade", List(List("apt-get", "update"), List("apt-get", "upgrade", "-y")))
+      "Upgrading in the background."
+  }
+}
+
+intent(List("search software {q}", "apps {q}", "find software {q}"), "apps <word> - search for software to install") { q =>
+  if (!goodName(q.toLowerCase.replace(" ", "-"))) "Use plain words."
+  else {
+    val out = Sys.run(List("apt-cache", "search", "--names-only", q.replace(" ", ".*")))
+    val lines = out.split("\n").toList.filter(_.contains(" - "))
+    if (lines.isEmpty) "Nothing found. If this is a fresh boot, run  update  first to fetch the catalogue."
+    else Table(List("name", "what it is"), lines.take(15).map { l =>
+      val parts = l.split(" - ")
+      List(parts.head, parts.drop(1).mkString(" - "))
+    })
+  }
+}
+
+intent("about software {pkg}", "about software <package> - details on a package") { pkg =>
+  if (!goodName(pkg)) "Bad package name."
+  else {
+    val out = Sys.run(List("apt-cache", "show", pkg))
+    val keep = out.split("\n").toList.filter(l => l.startsWith("Package:") || l.startsWith("Version:") || l.startsWith("Description") || l.startsWith("Installed-Size") || l.startsWith(" "))
+    if (out.isEmpty || out.contains("No packages found")) s"No package called '$pkg'. Try:  apps $pkg"
+    else Card(pkg, keep.take(8).mkString("\n"))
+  }
+}
+
+intent(List("software", "my software", "installed"), "software - what you've installed on purpose") { _x =>
+  val out = Sys.run(List("apt-mark", "showmanual"))
+  val pk = out.split("\n").toList.filter(_.nonEmpty).sorted
+  Card(s"${pk.size} packages chosen", pk.take(60).mkString("  "))
+}

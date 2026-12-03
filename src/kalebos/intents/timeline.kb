@@ -1,0 +1,29 @@
+// Time travel: rewind the whole OS to an earlier moment, or branch the timeline.
+
+intent("rewind {when}", "rewind <10 minutes | 2 hours | yesterday | 14:30> - view the past") { when =>
+  Time.parse(when) match {
+    case Some(ts) =>
+      Stream.rewindTo(ts)
+      Card("Rewound to " + Time.clock(ts), "Everything now shows as it was then. Read-only.\nSay  now  to return, or  branch <name>  to fork from here.")
+    case None => s"I couldn't read '$when'. Try: rewind 10 minutes, rewind yesterday, rewind 14:30"
+  }
+}
+
+intent(List("now", "return", "back to now"), "now - return to the present") { _x =>
+  Stream.now()
+  "Back in the present."
+}
+
+intent("branch {name}", "branch <name> - fork the timeline from this moment") { name =>
+  Stream.fork(name.toLowerCase.replace(" ", "-"))
+  Card("Branched", s"You're now on '${Stream.branch}'. Changes here don't touch '${"main"}'.")
+}
+
+intent("branches", "branches - list timelines") { _x =>
+  Table(List("", "branch"), Stream.branches.map(b => List(if (b == Stream.branch) "*" else "", b)))
+}
+
+intent(List("switch {name}", "switch to {name}"), "switch <name> - move to another timeline") { name =>
+  Stream.switch(name)
+  s"On '${Stream.branch}'."
+}

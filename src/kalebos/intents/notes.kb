@@ -1,0 +1,62 @@
+// Notes and tasks: derived entirely from events on the Stream.
+
+intent(List("note {text}", "remember {text}", "jot {text}"), "note <text> - remember something") { text =>
+  val id = Stream.emit("note", text)
+  Card("Noted", s"#$id  $text")
+}
+
+intent(List("notes", "show notes"), "notes - everything you've noted") { _x =>
+  val ns = Stream.of("note")
+  if (ns.isEmpty) "No notes yet. Try:  note buy milk"
+  else Table(List("#", "when", "note"), ns.map(n => List(n("id"), Time.ago(n("ts")), n("text"))))
+}
+
+def openTasks() = {
+  val done = Stream.of("done").map(_("ref"))
+  Stream.of("task").filter(t => !done.contains(t("id")))
+}
+
+intent(List("todo {text}", "task {text}", "add task {text}"), "todo <text> - add a task") { text =>
+  val id = Stream.emit("task", text)
+  Card("Task added", s"#$id  $text")
+}
+
+intent(List("tasks", "todos", "show tasks"), "tasks - what's still open") { _x =>
+  val ts = openTasks()
+  if (ts.isEmpty) "Nothing open. Enjoy it."
+  else Table(List("#", "added", "task"), ts.map(t => List(t("id"), Time.ago(t("ts")), t("text"))))
+}
+
+intent(List("done {id}", "finish {id}", "complete {id}"), "done <#> - finish a task") { id =>
+  val n = id.replace("#", "").trim.toInt
+  openTasks().find(t => t("id") == n) match {
+    case Some(t) =>
+      Stream.emit("done", t("text"), n)
+      Card("Done", t("text"))
+    case None => s"No open task #$n."
+  }
+}
+
+intent(List("forget {id}", "delete {id}"), "forget <#> - void a note or task by number") { id =>
+  val n = id.replace("#", "").trim.toInt
+  Stream.void(n)
+  s"Forgot #$n. (It's still in history; undo brings it back.)"
+}
+
+intent("undo", "undo - void the last note, task or completion") { _x =>
+  Stream.undo() match {
+    case Some(e) => Card("Undone", e("kind") + ": " + e("text"))
+    case None => "Nothing to undo."
+  }
+}
+
+intent(List("find {query}", "search {query}"), "find <text> - search your whole Stream") { q =>
+  val hits = Stream.search(q).filter(e => e("kind") != "said")
+  if (hits.isEmpty) s"Nothing matches '$q'."
+  else Table(List("when", "kind", "text"), hits.reverse.take(20).map(e => List(Time.ago(e("ts")), e("kind"), e("text"))))
+}
+
+intent(List("recent", "history", "what did i do"), "recent - the last things that happened") { _x =>
+  val es = Stream.recent(25).filter(e => e("kind") != "result")
+  Table(List("when", "kind", "text"), es.reverse.take(15).map(e => List(Time.ago(e("ts")), e("kind"), e("text"))))
+}

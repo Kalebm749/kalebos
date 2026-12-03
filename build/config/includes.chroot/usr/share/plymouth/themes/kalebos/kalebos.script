@@ -1,0 +1,49 @@
+# KalebOS boot splash: forest-to-muddy-red dusk, glowing orb logo, copper progress tube.
+Window.SetBackgroundTopColor(0.23, 0.50, 0.32);
+Window.SetBackgroundBottomColor(0.23, 0.08, 0.06);
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+
+logo.image = Image("logo.png");
+logo.sprite = Sprite(logo.image);
+logo.x = screen_w / 2 - logo.image.GetWidth() / 2;
+logo.y = screen_h / 2 - logo.image.GetHeight() / 2 - 40;
+logo.sprite.SetPosition(logo.x, logo.y, 10);
+
+bar.bg_image = Image("bar_bg.png");
+bar.bg = Sprite(bar.bg_image);
+bar.x = screen_w / 2 - bar.bg_image.GetWidth() / 2;
+bar.y = logo.y + logo.image.GetHeight() + 50;
+bar.bg.SetPosition(bar.x, bar.y, 5);
+
+bar.fill_image = Image("bar_fill.png");
+bar.fill = Sprite();
+bar.fill.SetPosition(bar.x + 4, bar.y + 3, 6);
+
+fun set_progress(p) {
+  if (p < 0.02) p = 0.02;
+  if (p > 1) p = 1;
+  w = Math.Int(bar.fill_image.GetWidth() * p);
+  if (w < 4) w = 4;
+  bar.fill.SetImage(bar.fill_image.Scale(w, bar.fill_image.GetHeight()));
+}
+set_progress(0.02);
+
+fun boot_progress(time, progress) {
+  set_progress(progress);
+}
+Plymouth.SetBootProgressFunction(boot_progress);
+
+# gentle breathing glow
+frame = 0;
+fun refresh() {
+  frame++;
+  logo.sprite.SetOpacity(0.86 + 0.14 * Math.Sin(frame / 12.0));
+  # keep the bar moving even when the kernel reports no progress
+  t = frame / 600.0;
+  if (t > 0.9) t = 0.9;
+  if (t > fake) { fake = t; set_progress(fake); }
+}
+fake = 0;
+Plymouth.SetRefreshFunction(refresh);

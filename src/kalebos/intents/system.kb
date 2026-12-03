@@ -1,0 +1,20 @@
+// The machine: vitals, processes, network.
+
+def pct(f: Double) = (f * 100).round.toString + "%"
+
+intent(List("status", "vitals", "how is the machine"), "status - cpu, memory, disk, uptime") { _x =>
+  val mem = Sys.memUsedMB.toDouble / math.max(Sys.memTotalMB, 1)
+  val disk = Sys.diskUsedMB.toDouble / math.max(Sys.diskTotalMB, 1)
+  List(
+    Bars(List(
+      ("cpu", Sys.cpu, pct(Sys.cpu)),
+      ("memory", mem, s"${Sys.memUsedMB} / ${Sys.memTotalMB} MB"),
+      ("disk", disk, s"${Sys.diskUsedMB / 1024} / ${Sys.diskTotalMB / 1024} GB"))),
+    Card(Sys.hostname, s"up ${Time.duration(Sys.uptime)}   load ${Sys.load}   kernel ${Sys.kernel}"))
+}
+
+intent(List("processes", "top", "what is running"), "processes - the hungriest programs") { _x =>
+  Table(List("program", "pid", "memory"), Sys.top(8).map { case (n, pid, mb) => List(n, pid, s"$mb MB") })
+}
+
+intent("whoami", "whoami - who and where") { _x => s"${Sys.user}@${Sys.hostname}" }

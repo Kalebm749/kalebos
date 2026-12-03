@@ -1,0 +1,789 @@
+"""KalebOS graphical shell (Tk): Frutiger Aero palette (copper, forest green, deep muddy red)
+rendered as *liquid glass*: translucent panels that are frosted, tinted copies of the glowing
+backdrop behind them, with refractive highlights and light-catching rims.
+
+One screen, three parts:
+  * the Lens   - a single input bar where you say what you want
+  * the Stream - everything that has happened, newest at the bottom (drawn straight onto the glass)
+  * the Tide   - a scrubber across the top: drag it to rewind the whole OS
+"""
+import math
+import os
+import queue
+import re
+import subprocess
+import threading
+import time
+import tkinter as tk
+from tkinter import font as tkfont
+
+from .host import cpu_fraction, mem_info, disk_info, uptime_seconds, ip_addresses, human_duration
+from .runtime import Session
+
+TIDE_SPAN = 24 * 3600  # the scrubber covers the last 24h
+M = 18                 # outer margin
+SIDE_W = 276
+
+
+# ---------------------------------------------------------------- colour helpers
+def _rgb(c):
+    return int(c[1:3], 16), int(c[3:5], 16), int(c[5:7], 16)
+
+
+def _hex(r, g, b):
+    return '#%02x%02x%02x' % (max(0, min(255, int(r))), max(0, min(255, int(g))), max(0, min(255, int(b))))
+
+
+def lerp(c1, c2, t):
+    a, b = _rgb(c1), _rgb(c2)
+    return _hex(*(a[i] + (b[i] - a[i]) * t for i in range(3)))
+
+
+def ramp(stops, n):
+    out = []
+    for i in range(n):
+        t = i / max(n - 1, 1)
+        for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
+            if t <= p1 or (p1, c1) == stops[-1]:
+                u = 0 if p1 == p0 else min(max((t - p0) / (p1 - p0), 0), 1)
+                out.append(lerp(c0, c1, u))
+                break
+    return out
+
+
+def rr_points(x0, y0, x1, y1, r):
+    return [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
+            x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
+
+
+def screen_size(root):
+    """Current X screen size. Tk caches it at startup, so ask RandR (VM windows get resized)."""
+    try:
+        r = subprocess.run(['xrandr', '--current'], capture_output=True, text=True, timeout=3)
+        m = re.search(r'current (\d+) x (\d+)', r.stdout)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return root.winfo_screenwidth(), root.winfo_screenheight()
+
+
+class App(tk.Tk):
+    SC = 6   # glass/backdrop are computed on a coarse grid (SC px per cell): they are smooth by nature
+
+    def __init__(self, session=None):
+        super().__init__()
+        self.session = session or Session()
+        self.session.on_theme = self._theme_from_thread
+        self.kiosk = bool(os.environ.get('KALEBOS_KIOSK'))
+        self.title('KalebOS')
+        self.th = dict(self.session.THEMES[self.session.theme_name])
+        self.history, self.hist_i = [], 0
+        self.transient = []
+        self.suggestions = []
+        self.busy = False
+        self.results = queue.Queue()
+        self._pending_theme = None
+        self._imgs = []
+        self._last_n = -1
+        self._cpu = 0.0
+        self._ips = None
+        self._geom = None
+        self._rl = None
+        self.hint_text = ''
+
+        fams = set(tkfont.families())
+        mono = next((f for f in ('DejaVu Sans Mono', 'Liberation Mono', 'Courier New') if f in fams), 'monospace')
+        sans = next((f for f in ('DejaVu Sans', 'Liberation Sans', 'Arial') if f in fams), 'sans-serif')
+        self.f_mono = tkfont.Font(family=mono, size=12)
+        self.f_mono_b = tkfont.Font(family=mono, size=12, weight='bold')
+        self.f_sans = tkfont.Font(family=sans, size=12)
+        self.f_title = tkfont.Font(family=sans, size=13, weight='bold')
+        self.f_small = tkfont.Font(family=sans, size=10)
+        self.f_small_b = tkfont.Font(family=sans, size=10, weight='bold')
+        self.f_big = tkfont.Font(family=mono, size=17)
+        self.f_logo = tkfont.Font(family=sans, size=19, weight='bold')
+        self.f_clock = tkfont.Font(family=sans, size=15, weight='bold')
+        self.f_hero = tkfont.Font(family=sans, size=30, weight='bold')
+
+        self.cv = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.cv.pack(fill='both', expand=True)
+        self.sc = tk.Canvas(self.cv, highlightthickness=0, borderwidth=0, cursor='arrow')  # the stream, on glass
+        self.entry = tk.Entry(self.cv, font=self.f_big, borderwidth=0, highlightthickness=0,
+                              insertwidth=3, relief='flat')
+        self.w_text = self.cv.create_window(0, 0, anchor='nw', window=self.sc)
+        self.w_entry = self.cv.create_window(0, 0, anchor='nw', window=self.entry)
+        self.items, self.rows = [], []
+        self.scroll, self.total_h, self.stick = 0, 0, True
+        self.bd = None
+        self._bd_key = None
+
+        self.entry.bind('<Return>', self.on_submit)
+        self.entry.bind('<KeyRelease>', self.on_key)
+        self.entry.bind('<Up>', lambda e: self.hist(-1))
+        self.entry.bind('<Down>', lambda e: self.hist(1))
+        self.entry.bind('<Tab>', self.on_tab)
+        self.entry.bind('<Control-Left>', lambda e: self.step(-300))
+        self.entry.bind('<Control-Right>', lambda e: self.step(300))
+        self.entry.bind('<Prior>', lambda e: (self.wheel(-12), 'break')[1])
+        self.entry.bind('<Next>', lambda e: (self.wheel(12), 'break')[1])
+        self.bind_all('<Escape>', lambda e: self.entry.delete(0, 'end'))
+        for w in (self.sc, self.entry, self.cv):
+            w.bind('<Button-4>', lambda e: self.wheel(-3))
+            w.bind('<Button-5>', lambda e: self.wheel(3))
+            w.bind('<MouseWheel>', lambda e: self.wheel(-3 if e.delta > 0 else 3))
+        self.sc.bind('<Button-1>', lambda e: (self.entry.focus_set(), 'break')[1])
+        self.cv.bind('<Button-1>', self.on_click)
+        self.cv.bind('<B1-Motion>', self.on_click)
+        self.cv.bind('<Configure>', lambda e: self._debounce_layout())
+
+        self.fit_screen()
+        self.apply_theme(self.session.theme_name)
+        self.session.stream.emit('system', 'KalebOS session started')
+        self.render()
+        self.on_key()
+        self.tick()
+        self.poll()
+        self.after(150, self.grab_focus)
+
+    # ------------------------------------------------------------ window
+    def fit_screen(self):
+        if self.kiosk:
+            self.overrideredirect(True)
+            w, h = screen_size(self)
+            self.geometry(f'{w}x{h}+0+0')
+        else:
+            self.geometry('1180x760')
+
+    def grab_focus(self):
+        self.focus_force()
+        self.entry.focus_force()
+
+    def _theme_from_thread(self, name):
+        self._pending_theme = name
+
+    def _debounce_layout(self):
+        if self._rl:
+            self.after_cancel(self._rl)
+        self._rl = self.after(120, self.relayout)
+
+    # ------------------------------------------------------------ geometry
+    def rects(self):
+        W, H = max(self.cv.winfo_width(), 400), max(self.cv.winfo_height(), 300)
+        side = SIDE_W if W > 900 else 0
+        r = {'W': W, 'H': H}
+        r['head'] = (M, 12, W - M, 74)
+        r['pill'] = (M, H - 96, W - M, H - 40)
+        stream_r = W - M - (side + 14 if side else 0)
+        r['stream'] = (M, 86, stream_r, H - 110)
+        r['side'] = (W - M - side, 86, W - M, H - 110) if side else None
+        r['hint_y'] = H - 22
+        return r
+
+    def relayout(self):
+        self._rl = None
+        self._geom = self.rects()
+        g = self._geom
+        px0, py0, px1, py1 = g['pill']
+        self.cv.coords(self.w_entry, px0 + 58, py0 + 11)
+        self.cv.itemconfigure(self.w_entry, width=px1 - px0 - 58 - 28, height=py1 - py0 - 22)
+        self.draw_static()
+        self.reflow()
+        self.draw_dynamic()
+
+    # ------------------------------------------------------------ theme
+    def apply_theme(self, name):
+        self.th = dict(self.session.THEMES[name])
+        t = self.th
+        self._bd_key = None
+        self.cv.configure(bg=t['sky'][1])
+        self.entry.configure(bg=t['field'], fg=t['ink'], insertbackground=t['rim'][2],
+                             selectbackground=t['rim'][1], selectforeground=t['ink'])
+        self.relayout()
+        self.render()
+
+    # ------------------------------------------------------------ liquid glass
+    def build_backdrop(self, W, H):
+        """A glowing sky (as an RGB grid of SC-pixel cells): vertical dusk gradient plus soft copper,
+        green and red light pools. Panels sample this grid, which is what makes them look see-through."""
+        t, SC = self.th, self.SC
+        key = (W, H, t['sky'], t['rim'][1])
+        if self._bd_key == key:
+            return
+        w, h = W // SC + 2, H // SC + 2
+        col = [_rgb(c) for c in ramp([(0, t['sky'][0]), (0.45, t['sky'][1]), (1, t['sky'][2])], h)]
+        pools = [  # (cx, cy, radius, colour, strength) in grid units
+            (0.14 * w, 0.30 * h, 0.42 * w, t['rim'][1], 0.55),
+            (0.82 * w, 0.18 * h, 0.40 * w, lerp(t['sky'][0], '#ffffff', 0.35), 0.45),
+            (0.60 * w, 0.98 * h, 0.55 * w, t['red_l'], 0.60),
+            (0.30 * w, 0.75 * h, 0.35 * w, t['orb'][1], 0.35),
+        ]
+        pr = [(cx, cy, rad * rad, _rgb(c), st) for cx, cy, rad, c, st in pools]
+        grid = []
+        for j in range(h):
+            br, bg_, bb = col[j]
+            row = []
+            for i in range(w):
+                r_, g_, b_ = br, bg_, bb
+                for cx, cy, r2, (pr_, pg, pb), st in pr:
+                    d = ((i - cx) ** 2 + (j - cy) ** 2) / r2
+                    if d < 1:
+                        k = (1 - d) ** 2 * st
+                        r_ += (pr_ - r_) * k
+                        g_ += (pg - g_) * k
+                        b_ += (pb - b_) * k
+                row.append((r_, g_, b_))
+            grid.append(row)
+        self.bd, self.bd_w, self.bd_h, self._bd_key = grid, w, h, key
+        img = tk.PhotoImage(width=w, height=h)
+        img.put(' '.join('{' + ' '.join(_hex(*p) for p in row) + '}' for row in grid))
+        self._bg_img = img.zoom(SC)
+
+    def glass_image(self, rect, panel, tint, ta, lift0=0.06, corner=0):
+        """Pixels for `rect`, as a piece of glass whose outline is `panel`: frosted backdrop + tint,
+        a bright refraction band across the top and a diagonal caustic streak."""
+        SC = self.SC
+        x0, y0, x1, y1 = (int(v) for v in rect)
+        px0, py0, px1, py1 = panel
+        pw, ph = max(px1 - px0, 1), max(py1 - py0, 1)
+        gx0, gy0 = x0 // SC, y0 // SC
+        gw, gh = (x1 - x0) // SC + 1, (y1 - y0) // SC + 1
+        tr, tg, tb = _rgb(tint)
+        rows = []
+        for j in range(gh):
+            gy = min(gy0 + j, self.bd_h - 1)
+            ay = (gy0 + j) * SC + SC // 2
+            vy = (ay - py0) / ph
+            spec = 0.20 * (1 - vy / 0.46) ** 1.5 if 0 <= vy < 0.46 else 0.0
+            lift = lift0 + spec - (0.10 * (vy - 0.78) / 0.22 if vy > 0.78 else 0.0)
+            brow = self.bd[gy]
+            bw = self.bd_w
+            out = []
+            for i in range(gw):
+                b = brow[min(gx0 + i, bw - 1)]
+                ax = (gx0 + i) * SC + SC // 2
+                l2 = lift
+                band = 1 - abs((ax - px0) / pw + vy * 0.6 - 0.24) / 0.05
+                if band > 0:
+                    l2 += 0.11 * band
+                r_ = b[0] + (tr - b[0]) * ta
+                g_ = b[1] + (tg - b[1]) * ta
+                b_ = b[2] + (tb - b[2]) * ta
+                out.append(_hex(r_ + (255 - r_) * l2, g_ + (255 - g_) * l2, b_ + (255 - b_) * l2))
+            rows.append('{' + ' '.join(out) + '}')
+        img = tk.PhotoImage(width=gw, height=gh)
+        img.put(' '.join(rows))
+        big = img.zoom(SC)
+        # crop to the exact rect (the grid may start a few px before it)
+        ox, oy = x0 - gx0 * SC, y0 - gy0 * SC
+        out = tk.PhotoImage(width=x1 - x0, height=y1 - y0)
+        out.tk.call(out, 'copy', big, '-from', ox, oy, ox + (x1 - x0), oy + (y1 - y0))
+        if corner:
+            r = corner
+            w_, h_ = x1 - x0, y1 - y0
+            for i in range(r):
+                for j in range(r):
+                    if math.hypot(r - i - 0.5, r - j - 0.5) > r:
+                        for (cx, cy) in ((i, j), (w_ - 1 - i, j), (i, h_ - 1 - j), (w_ - 1 - i, h_ - 1 - j)):
+                            out.transparency_set(cx, cy, True)
+        self._imgs.append(out)
+        return out
+
+    def glass_panel(self, rect, r, tint, ta, rim_col=None, lift0=0.06, shadow=True):
+        t, cv = self.th, self.cv
+        x0, y0, x1, y1 = rect
+        if shadow:
+            for k, (dx, dy, st) in enumerate(((2, 5, 'gray50'), (4, 8, 'gray25'))):
+                cv.create_polygon(rr_points(x0 + dx, y0 + dy, x1 + dx, y1 + dy, r), smooth=True,
+                                  fill=lerp(t['sky'][2], '#000000', 0.6), outline='', stipple=st, tags='static')
+        img = self.glass_image(rect, rect, tint, ta, lift0, corner=r)
+        cv.create_image(int(x0), int(y0), anchor='nw', image=img, tags='static')
+        rim = rim_col or t['rim'][0]
+        # light-catching rim: bright top-left, soft glow inward, dim bottom edge
+        for k, a in enumerate((0.85, 0.45, 0.22, 0.10)):
+            cv.create_polygon(rr_points(x0 + k, y0 + k, x1 - k, y1 - k, max(r - k, 2)), smooth=True, fill='',
+                              outline=lerp(tint, rim, a), width=1, tags='static')
+        cv.create_polygon(rr_points(x0 - 1, y0 - 1, x1 + 1, y1 + 1, r + 1), smooth=True, fill='',
+                          outline=lerp(t['sky'][2], '#000000', 0.5), width=1, tags='static')
+        # refraction blob: a soft bright lens near the top-left corner
+        bw, bh = min(160, (x1 - x0) * 0.45), min(44, (y1 - y0) * 0.5)
+        cv.create_polygon(rr_points(x0 + 14, y0 + 6, x0 + 14 + bw, y0 + 6 + bh * 0.5, bh * 0.25), smooth=True,
+                          fill='#ffffff', outline='', stipple='gray12', tags='static')
+
+    def draw_static(self):
+        g = self._geom
+        if not g:
+            return
+        t, cv = self.th, self.cv
+        W, H = g['W'], g['H']
+        cv.delete('static')
+        self._imgs = []
+        self.build_backdrop(W, H)
+        cv.create_image(0, 0, anchor='nw', image=self._bg_img, tags='static')
+        self.bubbles(W, H)
+        # header (copper-tinted glass), stream + pulse (forest glass), the Lens (frosted light glass)
+        self.glass_panel(g['head'], 22, t['rim'][1], 0.42, rim_col='#fff1dc', lift0=0.10)
+        x0, y0, x1, y1 = g['head']
+        self.orb(x0 + 36, (y0 + y1) / 2, 18)
+        for dx, dy, col in ((1, 2, lerp(t['rim'][2], '#000000', 0.4)), (0, 0, '#fff6e6')):
+            cv.create_text(x0 + 66 + dx, (y0 + y1) / 2 + dy, text='KalebOS', anchor='w', fill=col,
+                           font=self.f_logo, tags='static')
+        self.glass_panel(g['stream'], 22, t['glass'], 0.55)
+        if g['side']:
+            self.glass_panel(g['side'], 22, t['glass'], 0.58)
+        px0, py0, px1, py1 = g['pill']
+        self.glass_panel((px0, py0, px1, py1), 28, t['rim'][1], 0.30, rim_col='#fff1dc', lift0=0.14)
+        # the input capsule (an opaque light glass pill so the text field blends in)
+        cv.create_polygon(rr_points(px0 + 6, py0 + 6, px1 - 6, py1 - 6, 22), smooth=True,
+                          fill=t['field'], outline=lerp(t['field'], '#ffffff', 0.7), tags='static')
+        cv.create_polygon(rr_points(px0 + 14, py0 + 8, px1 - 14, py0 + 20, 6), smooth=True,
+                          fill='#ffffff', outline='', stipple='gray25', tags='static')
+        cv.create_text(px0 + 32, (py0 + py1) / 2 - 2, text='›', fill=t['rim'][2], font=self.f_big, tags='static')
+        # the stream's canvas sits inside its panel, painted with the same glass
+        sx0, sy0, sx1, sy1 = g['stream']
+        ix0, iy0, ix1, iy1 = sx0 + 12, sy0 + 12, sx1 - 12, sy1 - 12
+        self.sc_rect = (ix0, iy0, ix1, iy1)
+        cv.coords(self.w_text, ix0, iy0)
+        cv.itemconfigure(self.w_text, width=ix1 - ix0, height=iy1 - iy0)
+        self.sc.configure(width=ix1 - ix0, height=iy1 - iy0)
+        self.sc_bg = self.glass_image((ix0, iy0, ix1, iy1), g['stream'], t['glass'], 0.55)
+        self.sc.delete('bg')
+        self.sc.create_image(0, 0, anchor='nw', image=self.sc_bg, tags='bg')
+        self.sc.tag_lower('bg')
+
+    def bubbles(self, W, H):
+        t, cv = self.th, self.cv
+        import random
+        rnd = random.Random(11)
+        for _ in range(12):
+            x, y, rad = rnd.random() * W, rnd.random() * H, rnd.choice((22, 34, 52, 80, 120))
+            cv.create_oval(x - rad, y - rad, x + rad, y + rad, outline=lerp(t['sky'][1], '#ffffff', 0.22),
+                           width=2, tags='static')
+            cv.create_oval(x - rad * 0.72, y - rad * 0.78, x - rad * 0.08, y - rad * 0.28,
+                           fill='#ffffff', outline='', stipple='gray12', tags='static')
+
+    def orb(self, cx, cy, r):
+        t, cv = self.th, self.cv
+        o = t['orb']
+        cv.create_oval(cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3, fill=t['rim'][1], outline=t['rim'][2], width=2, tags='static')
+        cv.create_oval(cx - r, cy - r, cx + r, cy + r, fill=o[2], outline='', tags='static')
+        cv.create_oval(cx - r + 3, cy - r + 3, cx + r - 3, cy + r - 3, fill=o[1], outline='', tags='static')
+        cv.create_oval(cx - r + 5, cy - r + 6, cx + r - 6, cy + 2, fill=o[0], outline='', stipple='gray50', tags='static')
+        cv.create_oval(cx - r * 0.55, cy - r * 0.8, cx + r * 0.2, cy - r * 0.25, fill='#ffffff', outline='',
+                       stipple='gray50', tags='static')
+
+    # ------------------------------------------------------------ dynamic chrome
+    def tube(self, x0, y, x1, frac, col):
+        t, cv = self.th, self.cv
+        cv.create_polygon(rr_points(x0, y, x1, y + 10, 5), smooth=True, fill=lerp(t['glass'], '#000000', 0.5),
+                          outline=lerp(t['glass'], '#ffffff', 0.25), tags='dyn')
+        w = max(10, (x1 - x0) * max(0.01, min(1, frac)))
+        cv.create_polygon(rr_points(x0 + 1, y + 1, x0 + w - 1, y + 9, 4), smooth=True, fill=col, outline='', tags='dyn')
+        cv.create_polygon(rr_points(x0 + 3, y + 1, x0 + w - 3, y + 4, 2), smooth=True, fill=lerp(col, '#ffffff', 0.6),
+                          outline='', stipple='gray50', tags='dyn')
+
+    def draw_dynamic(self):
+        g = self._geom
+        if not g:
+            return
+        cv, t = self.cv, self.th
+        cv.delete('dyn')
+        st = self.session.stream
+        now = time.time()
+        x0, y0, x1, y1 = g['head']
+        tx0, tx1 = x0 + 200, x1 - 230
+        ty = (y0 + y1) / 2 + 2
+        if tx1 - tx0 > 120:
+            self.tide_x = (tx0, tx1)
+            cv.create_polygon(rr_points(tx0, ty - 5, tx1, ty + 5, 5), smooth=True,
+                              fill=lerp(t['rim'][2], '#000000', 0.45), outline=lerp(t['rim'][0], '#ffffff', 0.3), tags='dyn')
+            bins, counts = 96, [0] * 96
+            for e in (st.visible() if st.cursor is None else st.events):
+                if e['kind'] in ('result', 'void', 'system', 'branch', 'switch', 'circuit'):
+                    continue
+                age = now - e['ts']
+                if 0 <= age < TIDE_SPAN:
+                    counts[bins - 1 - int(age / TIDE_SPAN * bins)] += 1
+            mx = max(counts) or 1
+            for i, n in enumerate(counts):
+                if n:
+                    x = tx0 + (i + 0.5) / bins * (tx1 - tx0)
+                    r = 2.5 + 3.5 * n / mx
+                    cv.create_oval(x - r, ty - r, x + r, ty + r, fill=t['good'], outline=lerp(t['good'], '#ffffff', 0.6), tags='dyn')
+            for hrs in (24, 18, 12, 6, 0):
+                x = tx0 + (1 - hrs * 3600 / TIDE_SPAN) * (tx1 - tx0)
+                cv.create_text(x, y1 - 9, text='now' if hrs == 0 else f'-{hrs}h', fill='#fff1dc',
+                               font=self.f_small, anchor='e' if hrs == 0 else 'center', tags='dyn')
+            cur = st.cursor
+            px = tx1 if cur is None else tx0 + max(0, min(1, 1 - (now - cur) / TIDE_SPAN)) * (tx1 - tx0)
+            col = t['orb'] if cur is None else (t['red_l'], t['red'], t['red'])
+            # a liquid droplet knob
+            cv.create_oval(px - 12, ty - 12, px + 12, ty + 12, fill=col[2] if cur is None else col[1],
+                           outline=lerp(t['rim'][0], '#ffffff', 0.5), width=2, tags='dyn')
+            cv.create_oval(px - 9, ty - 9, px + 9, ty + 9, fill=col[1], outline='', tags='dyn')
+            cv.create_oval(px - 7, ty - 9, px + 7, ty, fill=col[0], outline='', stipple='gray50', tags='dyn')
+            cv.create_oval(px - 5, ty - 8, px + 1, ty - 3, fill='#ffffff', outline='', stipple='gray50', tags='dyn')
+        cur = st.cursor
+        label = time.strftime('%H:%M') if cur is None else '⏪ ' + time.strftime('%a %H:%M', time.localtime(cur))
+        for dx, dy, col in ((1, 1, lerp(t['rim'][2], '#000000', 0.4)), (0, 0, '#fff6e6')):
+            cv.create_text(x1 - 24 + dx, y0 + 24 + dy, text=label, anchor='e', fill=col, font=self.f_clock, tags='dyn')
+        cv.create_text(x1 - 24, y0 + 46, text=f'timeline: {st.branch}', anchor='e', fill='#fff1dc',
+                       font=self.f_small_b, tags='dyn')
+        cv.create_text(g['pill'][0] + 36, g['hint_y'], text=self.hint_text, anchor='w', fill=t['fg'],
+                       font=self.f_small, tags='dyn')
+        if g['side']:
+            self.draw_side(g['side'])
+
+    def draw_side(self, rect):
+        cv, t = self.cv, self.th
+        x0, y0, x1, y1 = rect
+        L, R = x0 + 26, x1 - 26
+        y = y0 + 30
+        cv.create_text(L, y, text='PULSE', anchor='w', fill=t['accent'], font=self.f_small_b, tags='dyn')
+        y += 28
+        used, total = mem_info()
+        du, dt = disk_info()
+        for label, frac, txt in (('cpu', self._cpu, f'{self._cpu * 100:.0f}%'),
+                                 ('memory', used / max(total, 1), f'{used} MB'),
+                                 ('disk', du / max(dt, 1), f'{du // 1024} GB')):
+            cv.create_text(L, y, text=label, anchor='w', fill=t['fg'], font=self.f_small, tags='dyn')
+            cv.create_text(R, y, text=txt, anchor='e', fill=t['dim'], font=self.f_small, tags='dyn')
+            col = t['bad'] if frac > 0.9 else t['warn'] if frac > 0.7 else t['good']
+            self.tube(L, y + 12, R, frac, col)
+            y += 38
+        ips = ip_addresses() if self._ips is None else self._ips
+        self._ips = ips
+        cv.create_oval(L, y - 5, L + 10, y + 5, fill=t['good'] if ips else t['red_l'],
+                       outline=lerp(t['good'] if ips else t['red_l'], '#ffffff', 0.5), tags='dyn')
+        cv.create_text(L + 18, y, text=(ips[0][1] if ips else 'offline'), anchor='w', fill=t['fg'], font=self.f_small, tags='dyn')
+        y += 20
+        cv.create_text(L, y, text=f'up {human_duration(uptime_seconds())}', anchor='w', fill=t['dim'], font=self.f_small, tags='dyn')
+        y += 34
+        jobs = self.session.running_jobs()
+        if jobs:
+            cv.create_text(L, y, text='WORKING', anchor='w', fill=t['accent'], font=self.f_small_b, tags='dyn')
+            y += 22
+            for j in jobs[-3:]:
+                cv.create_text(L, y, text='⟳ ' + j['label'][:27], anchor='w', fill=t['warn'], font=self.f_small, tags='dyn')
+                y += 20
+            y += 14
+        st = self.session.stream
+        done = {e['ref'] for e in st.of('done')}
+        tasks = [e for e in st.of('task') if e['id'] not in done]
+        cv.create_text(L, y, text=f'OPEN TASKS  {len(tasks)}', anchor='w', fill=t['accent'], font=self.f_small_b, tags='dyn')
+        y += 22
+        for e in tasks[-5:]:
+            cv.create_text(L, y, text='○ ' + e['text'][:26], anchor='w', fill=t['good'], font=self.f_small, tags='dyn')
+            y += 20
+        y += 16
+        notes = st.of('note')
+        if y < y1 - 40:
+            cv.create_text(L, y, text=f'NOTES  {len(notes)}', anchor='w', fill=t['accent'], font=self.f_small_b, tags='dyn')
+            y += 22
+            for e in notes[-4:]:
+                if y < y1 - 20:
+                    cv.create_text(L, y, text='• ' + e['text'][:26], anchor='w', fill=t['warn'], font=self.f_small, tags='dyn')
+                y += 20
+
+    # ------------------------------------------------------------ the stream, drawn on glass
+    def render(self):
+        """Rebuild the list of display items from the Stream, then lay them out."""
+        st = self.session.stream
+        it = []
+        evs = [e for e in st.visible() if e['kind'] != 'void'][-250:]
+        if st.cursor is not None:
+            it.append(('banner', f"⏪  Viewing {time.strftime('%a %H:%M:%S', time.localtime(st.cursor))} — "
+                                 "the past is read-only. Say “now” to return, or “branch <name>” to fork from here."))
+        shown = 0
+        for e in evs:
+            k = e['kind']
+            if k == 'said':
+                it.append(('said', f"› {e['text']}")); shown += 1
+            elif k == 'result':
+                for view in (e.get('data') or {}).get('views') or [{'kind': 'text', 'text': e['text']}]:
+                    self.add_view(it, view)
+            elif k == 'system':
+                tag = 'ok' if e['text'].startswith('✓') else 'err' if e['text'].startswith('✗') else 'dim'
+                it.append((tag, f"{time.strftime('%H:%M', time.localtime(e['ts']))}  {e['text']}"))
+        for q, views in self.transient:
+            it.append(('said', f'› {q}'))
+            for view in views:
+                self.add_view(it, view)
+        if not shown and not self.transient:
+            it += [('hero', 'KalebOS'),
+                   ('welcome', 'There are no windows, files or menus here. Say what you want in the bar below. '
+                               'Everything you do is kept on one timeline that you can search, rewind and branch.'),
+                   ('gap', 10)]
+            for line in ('note buy milk', 'power flashlight', 'wifi scan', 'install htop', 'rewind 5 minutes', 'circuits', 'help'):
+                it.append(('mono', '    ' + line))
+        self.items = it
+        self._last_n = len(st.events)
+        self.reflow()
+        self.draw_dynamic()
+
+    def add_view(self, it, v):
+        k = v['kind']
+        if k == 'text':
+            it.append(('text', v['text']))
+        elif k == 'card':
+            title = v['title']
+            bad = title in ('That did not work', 'Kaleb error', 'The past is read-only', 'Offline', 'No internet yet')
+            it.append(('err' if bad else 'title', title))
+            for ln in (v['body'] or '').split('\n') if v['body'] else []:
+                it.append(('mono', ln))
+        elif k == 'table':
+            hs, rows = v['headers'], v['rows']
+            w = [len(h) for h in hs]
+            for r in rows:
+                for i, c in enumerate(r):
+                    w[i] = max(w[i], len(c))
+            it.append(('thead', '  '.join(h.upper().ljust(w[i]) for i, h in enumerate(hs)).rstrip()))
+            for r in rows:
+                it.append(('mono', '  '.join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip()))
+        elif k == 'bars':
+            for label, frac, txt in v['rows']:
+                it.append(('bar', label, frac, txt))
+
+    def reflow(self):
+        """Word-wrap items into positioned rows and redraw."""
+        if not getattr(self, 'sc_rect', None):
+            return
+        x0, y0, x1, y1 = self.sc_rect
+        width = x1 - x0 - 44
+        th = self.th
+        F = {'said': (self.f_mono_b, th['accent'], 6), 'text': (self.f_sans, th['fg'], 18),
+             'welcome': (self.f_sans, th['fg'], 18), 'title': (self.f_title, th['fg'], 18),
+             'err': (self.f_title, th['bad'], 18), 'mono': (self.f_mono, th['fg'], 18),
+             'thead': (self.f_mono_b, th['accent2'], 18), 'dim': (self.f_small, th['dim'], 18),
+             'ok': (self.f_small_b, th['good'], 18), 'hero': (self.f_hero, th['accent'], 18),
+             'banner': (self.f_title, th['fg'], 18)}
+        wrap_kinds = {'text', 'welcome', 'title', 'err', 'banner', 'dim', 'ok'}
+        rows, y = [], 14
+        for item in self.items:
+            kind = item[0]
+            if kind == 'gap':
+                y += item[1]
+                continue
+            if kind == 'bar':
+                rows.append((y, 'bar', item, None, None, 18))
+                y += self.f_mono.metrics('linespace') + 4
+                continue
+            font, color, ind = F[kind]
+            ls = font.metrics('linespace')
+            if kind == 'said':
+                y += 12
+            if kind == 'hero':
+                y += 14
+            text = item[1]
+            lines = self.wrap(text, font, width - ind) if kind in wrap_kinds else [text]
+            if kind == 'banner':
+                rows.append((y - 2, 'bannerbox', (len(lines), ls), None, None, 0))
+            for ln in lines:
+                rows.append((y, kind, ln, font, color, ind))
+                y += ls + (2 if kind != 'mono' and kind != 'thead' else 0)
+            if kind in ('title', 'err'):
+                y += 1
+            if kind == 'banner':
+                y += 10
+        self.rows, self.total_h = rows, y + 16
+        self.draw_stream()
+
+    def wrap(self, text, font, width):
+        out = []
+        for para in text.split('\n'):
+            words, cur = para.split(' '), ''
+            for w in words:
+                trial = (cur + ' ' + w) if cur else w
+                if font.measure(trial) <= width or not cur:
+                    cur = trial
+                else:
+                    out.append(cur)
+                    cur = w
+            out.append(cur)
+        return out
+
+    def draw_stream(self):
+        sc, th = self.sc, self.th
+        sc.delete('t')
+        x0, y0, x1, y1 = self.sc_rect
+        vh, vw = y1 - y0, x1 - x0
+        max_scroll = max(0, self.total_h - vh)
+        if self.stick:
+            self.scroll = max_scroll
+        self.scroll = max(0, min(self.scroll, max_scroll))
+        top, bot = self.scroll - 30, self.scroll + vh + 30
+        for (y, kind, a, font, color, ind) in self.rows:
+            if y < top or y > bot:
+                continue
+            yy = y - self.scroll
+            if kind == 'bannerbox':
+                n, ls = a
+                sc.create_polygon(rr_points(10, yy - 4, vw - 10, yy + n * (ls + 2) + 6, 12), smooth=True,
+                                  fill=th['red'], outline=th['red_l'], tags='t')
+                continue
+            if kind == 'bar':
+                label, frac, txt = a[1], a[2], a[3]
+                sc.create_text(ind + 18, yy, anchor='nw', text=label, font=self.f_mono, fill=th['fg'], tags='t')
+                bx0, bx1 = ind + 18 + self.f_mono.measure('memory  '), ind + 18 + self.f_mono.measure('memory  ') + 220
+                sc.create_polygon(rr_points(bx0, yy + 3, bx1, yy + 15, 6), smooth=True, fill=lerp(th['glass'], '#000000', 0.5),
+                                  outline=lerp(th['glass'], '#ffffff', 0.3), tags='t')
+                w = max(12, (bx1 - bx0) * max(0.01, min(1, frac)))
+                col = th['bad'] if frac > 0.9 else th['warn'] if frac > 0.7 else th['rim'][1]
+                sc.create_polygon(rr_points(bx0 + 1, yy + 4, bx0 + w - 1, yy + 14, 5), smooth=True, fill=col, outline='', tags='t')
+                sc.create_polygon(rr_points(bx0 + 4, yy + 4, bx0 + w - 4, yy + 8, 2), smooth=True, fill=lerp(col, '#ffffff', 0.6),
+                                  outline='', stipple='gray50', tags='t')
+                sc.create_text(bx1 + 14, yy, anchor='nw', text=txt, font=self.f_mono, fill=th['fg'], tags='t')
+                continue
+            if kind == 'said':
+                sc.create_text(ind + 18, yy, anchor='nw', text=a, font=font, fill=color, tags='t')
+                continue
+            sc.create_text(ind + 18, yy, anchor='nw', text=a, font=font, fill=color, tags='t')
+        # a slim glass scroll indicator
+        if self.total_h > vh:
+            h = max(30, vh * vh / self.total_h)
+            ty = (vh - h) * (self.scroll / max(1, max_scroll))
+            sc.create_polygon(rr_points(vw - 8, ty + 4, vw - 3, ty + h - 4, 2), smooth=True,
+                              fill=lerp(th['rim'][1], '#ffffff', 0.35), outline='', tags='t')
+
+    def wheel(self, n):
+        self.stick = False
+        self.scroll += n * 24
+        vh = self.sc_rect[3] - self.sc_rect[1]
+        if self.scroll >= self.total_h - vh:
+            self.stick = True
+        self.draw_stream()
+        return 'break'
+
+    # ------------------------------------------------------------ the Tide interaction
+    def on_click(self, e):
+        g = self._geom
+        if not g or not hasattr(self, 'tide_x'):
+            return
+        x0, y0, x1, y1 = g['head']
+        if not (y0 <= e.y <= y1):
+            return
+        tx0, tx1 = self.tide_x
+        if e.x < tx0 - 14 or e.x > tx1 + 18:
+            return
+        f = (e.x - tx0) / (tx1 - tx0)
+        st = self.session.stream
+        if f >= 0.985:
+            st.now()
+        else:
+            st.rewind_to(time.time() - (1 - max(0, f)) * TIDE_SPAN)
+        self.transient = []
+        self.stick = True
+        self.render()
+
+    def step(self, secs):
+        st = self.session.stream
+        new = (st.cursor if st.cursor is not None else time.time()) + secs
+        if new >= time.time():
+            st.now()
+        else:
+            st.rewind_to(new)
+        self.stick = True
+        self.render()
+        return 'break'
+
+    # ------------------------------------------------------------ timers
+    def tick(self):
+        self._cpu = cpu_fraction()
+        if int(time.time()) % 20 < 2:
+            self._ips = None
+        if len(self.session.stream.events) != self._last_n and not self.busy:
+            self.render()       # a background job finished
+        else:
+            self.draw_dynamic()
+        if self.kiosk:
+            if os.environ.get('KALEBOS_AUTORES', '1') != '0':
+                try:  # follow the hypervisor window size
+                    subprocess.run(['xrandr', '--auto'], capture_output=True, timeout=3)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            sw, sh = screen_size(self)
+            if (self.winfo_width(), self.winfo_height()) != (sw, sh):
+                self.geometry(f'{sw}x{sh}+0+0')
+        self.after(2000, self.tick)
+
+    def poll(self):
+        try:
+            text, views, was_past = self.results.get_nowait()
+        except queue.Empty:
+            self.after(60, self.poll)
+            return
+        self.busy = False
+        if self._pending_theme:
+            name, self._pending_theme = self._pending_theme, None
+            self.apply_theme(name)
+        if self.session.stream.cursor is not None:
+            self.transient.append((text, views))
+        else:
+            self.transient = []
+        self.stick = True
+        self.render()
+        self.on_key()
+        self.after(60, self.poll)
+
+    # ------------------------------------------------------------ input
+    def set_hint(self, s):
+        self.hint_text = s
+        self.draw_dynamic()
+
+    def on_key(self, e=None):
+        if e is not None and e.keysym in ('Return', 'Up', 'Down', 'Tab', 'Control_L', 'Control_R', 'Prior', 'Next'):
+            return
+        text = self.entry.get()
+        self.suggestions = self.session.suggest(text)
+        if self.busy:
+            self.set_hint('working…')
+        elif text.strip() and self.suggestions:
+            self.set_hint('   '.join(p for p, _ in self.suggestions[:4]) + '          tab ⇥ completes')
+        elif not text.strip():
+            self.set_hint('say what you want  ·  try: note, power flashlight, wifi scan, install, rewind, help')
+        else:
+            self.set_hint('not an intent — will run as Kaleb code')
+
+    def on_tab(self, e):
+        if self.suggestions:
+            lit = self.suggestions[0][0].split('{')[0]
+            self.entry.delete(0, 'end')
+            self.entry.insert(0, lit)
+        return 'break'
+
+    def hist(self, d):
+        if not self.history:
+            return 'break'
+        self.hist_i = max(0, min(len(self.history), self.hist_i + d))
+        self.entry.delete(0, 'end')
+        if self.hist_i < len(self.history):
+            self.entry.insert(0, self.history[self.hist_i])
+        return 'break'
+
+    def on_submit(self, e=None):
+        text = self.entry.get().strip()
+        if not text or self.busy:
+            return
+        self.entry.delete(0, 'end')
+        self.history.append(text)
+        self.hist_i = len(self.history)
+        self.busy = True
+        self.set_hint('working…')
+        was_past = self.session.stream.cursor is not None
+
+        def work():
+            try:
+                views = self.session.submit(text)
+            except Exception as ex:  # never let the shell die
+                views = [{'kind': 'card', 'title': 'That did not work', 'body': f'{type(ex).__name__}: {ex}'}]
+            self.results.put((text, views, was_past))
+
+        threading.Thread(target=work, daemon=True).start()
+
+
+def main():
+    App().mainloop()
+
+
+if __name__ == '__main__':
+    main()

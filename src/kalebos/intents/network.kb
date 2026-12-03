@@ -1,0 +1,56 @@
+// Getting online: ethernet connects by itself (DHCP); Wi-Fi is one sentence.
+
+def signalBar(pct: Int) = {
+  val n = pct / 25
+  "#" * n + "-" * (4 - n)
+}
+
+intent(List("network", "internet", "connection", "ip", "where am i"), "network - am I online, and how") { _x =>
+  val online = Sys.online
+  val devs = Net.devices
+  val ips = Net.ips
+  val rows = devs.map { case (d, t, st, con) =>
+    val ip = ips.find(_._1 == d).map(_._2).getOrElse("-")
+    List(d, t, st, con, ip)
+  }
+  List(
+    Card(if (online) "Online" else "Offline",
+      if (online) "The internet is reachable." else "Try:  wifi scan   or plug in a cable."),
+    if (rows.isEmpty) "No network devices found." else Table(List("device", "type", "state", "network", "address"), rows))
+}
+
+intent(List("online", "am i online", "ping"), "online - test the internet connection") { _x =>
+  if (Sys.online) Card("Online", "Reached the internet. DNS: " + Net.dns.mkString(", "))
+  else Card("Offline", "No route to the internet. Try:  network   or   wifi scan")
+}
+
+intent(List("wifi", "wifi scan", "scan", "wifi list"), "wifi scan - find wireless networks") { _x =>
+  val nets = Net.wifiScan()
+  if (nets.isEmpty) "No Wi-Fi networks found (is there a wireless adapter? try: wifi on)"
+  else List(
+    Table(List("", "network", "signal", "security"),
+      nets.take(15).map { case (ssid, sig, sec, inuse) => List(if (inuse) "*" else "", ssid, signalBar(sig) + " " + sig + "%", sec) }),
+    "Connect with:  wifi connect <network> password <password>")
+}
+
+intent(List("wifi connect {ssid} password {secret}", "connect to {ssid} password {secret}", "join {ssid} password {secret}"),
+  "wifi connect <network> password <pw> - join a Wi-Fi network") { (ssid, secret) =>
+  Net.wifiConnect(ssid, secret)
+  Card("Connected", s"Joined '$ssid'. Online: " + (if (Sys.online) "yes" else "not yet"))
+}
+
+intent(List("wifi connect {ssid}", "connect to {ssid}", "join {ssid}"),
+  "wifi connect <network> - join an open or already-saved network") { ssid =>
+  Net.wifiConnect(ssid)
+  Card("Connected", s"Joined '$ssid'. Online: " + (if (Sys.online) "yes" else "not yet"))
+}
+
+intent("wifi on", "wifi on - switch the Wi-Fi radio on") { _x => Net.wifiRadio(true); "Wi-Fi radio on." }
+intent("wifi off", "wifi off - switch the Wi-Fi radio off") { _x => Net.wifiRadio(false); "Wi-Fi radio off." }
+
+intent(List("disconnect {dev}"), "disconnect <device> - drop a connection (see: network)") { dev =>
+  Net.disconnect(dev); s"Disconnected $dev."
+}
+intent(List("reconnect {dev}", "connect {dev}"), "reconnect <device> - bring a wired connection up") { dev =>
+  Net.connect(dev); s"$dev connected. Online: " + (if (Sys.online) "yes" else "not yet")
+}

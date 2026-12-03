@@ -1,0 +1,8 @@
+[Unit]
+Description=KalebOS boot voice
+After=sound.target systemd-udev-settle.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kalebos-chime
+[Install]
+WantedBy=multi-user.target

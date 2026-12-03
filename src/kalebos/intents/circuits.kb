@@ -1,0 +1,108 @@
+// Circuits: in Kaleb a program is an electrical path. These are the demo circuits that ship
+// with KalebOS (say "power <name>") plus the commands to run your own.
+
+circuit Flashlight {
+  val cell = Battery(5)
+  val sw   = Button("switch")
+  val gate = Switch()
+  cell --> gate.sig
+  sw   --> gate.ctl
+  gate --> Resistor(0.8) --> Lamp("bulb") --> Ground()
+  at(3, sw, 5)
+  at(9, sw, 0)
+}
+
+circuit Blinker {
+  Clock(3) --> Capacitor(2) --> Lamp("led")
+}
+
+circuit HalfAdder {
+  val a = In("a")
+  val b = In("b")
+  val x = Xor()
+  val c = And()
+  (a, b) --> x
+  (a, b) --> c
+  x --> Out("sum")
+  c --> Out("carry")
+  at(2, a, 5); at(5, b, 5); at(8, a, 0)
+}
+
+circuit FullAdder {
+  val a = In("a"); val b = In("b"); val cin = In("cin")
+  val h1 = HalfAdder()
+  val h2 = HalfAdder()
+  val co = Or()
+  (a, b) --> h1
+  (h1.sum, cin) --> h2
+  (h1.carry, h2.carry) --> co
+  h2.sum --> Out("sum")
+  co --> Out("cout")
+  at(1, a, 5); at(1, b, 5); at(6, cin, 5)
+}
+
+circuit Memory {
+  val set = Button("set")
+  val reset = Button("reset")
+  val cell = Latch()
+  set --> cell.s
+  reset --> cell.r
+  cell --> Lamp("remembers")
+  at(2, set, 5); at(3, set, 0); at(8, reset, 5); at(9, reset, 0)
+}
+
+circuit Alarm {
+  val armed = Button("armed")
+  val motion = Button("motion")
+  val trip = And()
+  (armed, motion) --> trip
+  trip --> Latch() --> Amp(1) --> Lamp("siren")
+  at(1, armed, 5); at(4, motion, 5); at(5, motion, 0)
+}
+
+circuit Ticker {
+  Clock(1) --> Counter(7) --> Probe("count")
+}
+
+def powerTo(name: String, ticks: Option[Int]) = Kaleb.circuit(name) match {
+  case Some(c) => ticks match {
+    case Some(n) => c.power(n)
+    case None => c.power()
+  }
+  case None => Card("No such circuit", s"Nothing called '$name'. Say  circuits  to see what's wired up.")
+}
+
+intent(List("power {name} for {n} ticks", "run {name} for {n} ticks"), "power <circuit> for <n> ticks - switch on and watch") { (name, n) =>
+  powerTo(name, Some(n.toInt))
+}
+
+intent(List("power {name}", "power on {name}"), "power <circuit> - switch a circuit on and watch it run") { name =>
+  powerTo(name, None)
+}
+
+intent(List("circuits", "what is wired"), "circuits - every circuit you can power") { _x =>
+  Table(List("circuit", "parts"), Kaleb.circuits.map(c => List(c.name, c.parts)))
+}
+
+intent(List("schematic {name}", "show wiring {name}"), "schematic <circuit> - the wiring paths") { name =>
+  Kaleb.circuit(name) match {
+    case Some(c) => Card(c.name, c.schematic)
+    case None => s"No circuit called '$name'."
+  }
+}
+
+intent(List("learn circuits", "circuits tutorial"), "learn circuits - how to write programs as wiring") { _x =>
+  Card("Kaleb programs are circuits",
+    "Parts go in a circuit block; paths join them with  -->\n\n" +
+    "  circuit Lamp1 {\n" +
+    "    Battery(5) --> Switch() --> Resistor(0.8) --> Lamp(\"bulb\") --> Ground()\n" +
+    "  }\n\n" +
+    "Wires carry volts: 5V is HIGH, 2.5V or more reads as 1.\n" +
+    "Feed two wires into one part with a tuple:  (a, b) --> And()\n" +
+    "Name a port:  sw --> gate.ctl       Drive an input:  at(3, sw, 5)\n" +
+    "Run it:  Lamp1.power()   or say   power lamp1\n\n" +
+    "Parts: Battery Clock Button In Out Lamp Probe Ground | Switch Relay Resistor Divider\n" +
+    "       Diode Capacitor Amp Delay | And Or Not Nand Nor Xor Latch FlipFlop Toggle\n" +
+    "       Counter Mux Comparator Sum | Fn(x => ...)  (your own code as a part)\n\n" +
+    "Circuits can contain circuits: val h = HalfAdder() then  (a, b) --> h")
+}

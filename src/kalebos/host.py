@@ -1,0 +1,435 @@
+"""Host bindings: the OS surface that Kaleb programs (intents) can reach."""
+import os
+import re
+import shutil
+import socket
+import subprocess
+import time
+
+from kaleb.values import Builtin, Prop, KSome, NONE, show
+from kaleb.lexer import KalebError
+
+
+# ---------- rich values that intents can return ----------
+class View:
+    kind = 'view'
+
+    def to_dict(self):
+        raise NotImplementedError
+
+    def to_text(self):
+        raise NotImplementedError
+
+
+class Card(View):
+    kind = 'card'
+
+    def __init__(self, title, body=''):
+        self.title, self.body = show(title), show(body)
+
+    def to_dict(self):
+        return {'kind': 'card', 'title': self.title, 'body': self.body}
+
+    def to_text(self):
+        return f'{self.title}\n{self.body}' if self.body else self.title
+
+
+class Table(View):
+    kind = 'table'
+
+    def __init__(self, headers, rows):
+        self.headers = [show(h) for h in headers]
+        self.rows = [[show(c) for c in r] for r in rows]
+
+    def to_dict(self):
+        return {'kind': 'table', 'headers': self.headers, 'rows': self.rows}
+
+    def to_text(self):
+        widths = [len(h) for h in self.headers]
+        for r in self.rows:
+            for i, c in enumerate(r):
+                widths[i] = max(widths[i], len(c))
+        lines = ['  '.join(h.ljust(widths[i]) for i, h in enumerate(self.headers))]
+        for r in self.rows:
+            lines.append('  '.join(c.ljust(widths[i]) for i, c in enumerate(r)))
+        return '\n'.join(lines)
+
+
+class Bars(View):
+    kind = 'bars'
+
+    def __init__(self, rows):
+        # rows: (label, fraction 0..1, text)
+        self.rows = [(show(r[0]), max(0.0, min(1.0, float(r[1]))), show(r[2])) for r in rows]
+
+    def to_dict(self):
+        return {'kind': 'bars', 'rows': self.rows}
+
+    def to_text(self):
+        return '\n'.join(f'{l:<8} {"#" * int(f * 20):<20} {t}' for l, f, t in self.rows)
+
+
+def view_from_dict(d):
+    k = d['kind']
+    if k == 'card':
+        return Card(d['title'], d['body'])
+    if k == 'table':
+        return Table(d['headers'], d['rows'])
+    if k == 'bars':
+        return Bars(d['rows'])
+    return Card(str(d))
+
+
+# ---------- system probes ----------
+_cpu_last = [None]
+
+
+def _read(path, default=''):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def cpu_fraction():
+    parts = _read('/proc/stat').split('\n', 1)[0].split()[1:]
+    try:
+        vals = [int(x) for x in parts]
+    except ValueError:
+        return 0.0
+    idle, total = vals[3] + (vals[4] if len(vals) > 4 else 0), sum(vals)
+    last, _cpu_last[0] = _cpu_last[0], (idle, total)
+    if not last:
+        return 0.0
+    di, dt = idle - last[0], total - last[1]
+    return 0.0 if dt <= 0 else max(0.0, min(1.0, 1 - di / dt))
+
+
+def mem_info():
+    d = {}
+    for line in _read('/proc/meminfo').splitlines():
+        k, _, v = line.partition(':')
+        try:
+            d[k] = int(v.split()[0]) // 1024
+        except (ValueError, IndexError):
+            pass
+    total = d.get('MemTotal', 0)
+    avail = d.get('MemAvailable', d.get('MemFree', 0))
+    return total - avail, total
+
+
+def disk_info(path='/'):
+    try:
+        u = shutil.disk_usage(path)
+        return u.used // 2**20, u.total // 2**20
+    except OSError:
+        return 0, 0
+
+
+def uptime_seconds():
+    try:
+        return float(_read('/proc/uptime').split()[0])
+    except (ValueError, IndexError):
+        return 0.0
+
+
+def ip_addresses():
+    out = []
+    try:
+        r = subprocess.run(['ip', '-4', '-o', 'addr'], capture_output=True, text=True, timeout=3)
+        for line in r.stdout.splitlines():
+            p = line.split()
+            if p[1] != 'lo':
+                out.append((p[1], p[3].split('/')[0]))
+    except (OSError, subprocess.SubprocessError, IndexError):
+        pass
+    return out
+
+
+def top_processes(n=8):
+    procs = []
+    page = os.sysconf('SC_PAGE_SIZE') // 1024
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            name = _read(f'/proc/{pid}/comm').strip()
+            rss = int(_read(f'/proc/{pid}/statm').split()[1]) * page // 1024
+            procs.append((rss, int(pid), name))
+        except (ValueError, IndexError, OSError):
+            continue
+    procs.sort(reverse=True)
+    return procs[:n]
+
+
+def human_duration(sec):
+    sec = int(sec)
+    if sec < 60: return f'{sec}s'
+    if sec < 3600: return f'{sec // 60}m {sec % 60}s'
+    if sec < 86400: return f'{sec // 3600}h {(sec % 3600) // 60}m'
+    return f'{sec // 86400}d {(sec % 86400) // 3600}h'
+
+
+def ago(ts):
+    d = time.time() - ts
+    if d < 5: return 'just now'
+    return human_duration(d) + ' ago'
+
+
+def run_sh(cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout + r.stderr).rstrip('\n')
+    except subprocess.TimeoutExpired:
+        return f'(timed out after {timeout}s)'
+
+
+def priv(args):
+    """Prefix with sudo when not root."""
+    return list(args) if os.geteuid() == 0 else ['sudo', '-n'] + list(args)
+
+
+def run_args(args, timeout=20, env=None):
+    """Run a program without a shell. Returns (exit_code, combined_output)."""
+    try:
+        e = dict(os.environ, DEBIAN_FRONTEND='noninteractive', LC_ALL='C')
+        r = subprocess.run([str(a) for a in args], capture_output=True, text=True, timeout=timeout, env=e)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except FileNotFoundError:
+        return 127, f'{args[0]}: command not found'
+    except subprocess.TimeoutExpired:
+        return 124, f'(timed out after {timeout}s)'
+
+
+def is_online(timeout=2.0):
+    for host_, port in (('1.1.1.1', 53), ('9.9.9.9', 53), ('8.8.8.8', 53)):
+        try:
+            socket.create_connection((host_, port), timeout=timeout).close()
+            return True
+        except OSError:
+            continue
+    return False
+
+
+def nm_split(line):
+    """Split nmcli terse output on unescaped colons."""
+    return [p.replace('\\:', ':').replace('\\\\', '\\') for p in re.split(r'(?<!\\):', line)]
+
+
+def nm(args, timeout=20):
+    if not shutil.which('nmcli'):
+        raise KalebError('NetworkManager (nmcli) is not available on this system')
+    code, out = run_args(['nmcli'] + args, timeout=timeout)
+    if code != 0:
+        raise KalebError(out.splitlines()[-1] if out else 'nmcli failed')
+    return out
+
+
+def parse_when(text):
+    """Parse a human time phrase into an epoch timestamp (or None)."""
+    t = text.strip().lower()
+    now = time.time()
+    t = re.sub(r'^(to|at|back|the)\s+', '', t)
+    if t in ('now', 'today'):
+        return now if t == 'now' else time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))
+    if t == 'yesterday':
+        lt = time.localtime(now - 86400)
+        return time.mktime(lt[:3] + (23, 59, 59, 0, 0, -1))
+    m = re.match(r'^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hrs|hours?|d|days?)(?:\s+ago)?$', t)
+    if m:
+        n, u = float(m.group(1)), m.group(2)[0]
+        return now - n * {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}[u]
+    m = re.match(r'^(\d{1,2}):(\d{2})\s*(am|pm)?$', t)
+    if m:
+        h, mi = int(m.group(1)), int(m.group(2))
+        if m.group(3) == 'pm' and h < 12: h += 12
+        if m.group(3) == 'am' and h == 12: h = 0
+        lt = time.localtime(now)
+        ts = time.mktime(lt[:3] + (h, mi, 0, 0, 0, -1))
+        return ts if ts <= now else ts - 86400
+    m = re.match(r'^(\d{1,2})\s*(am|pm)$', t)
+    if m:
+        return parse_when(f'{m.group(1)}:00 {m.group(2)}')
+    return None
+
+
+# ---------- install modules into an interpreter ----------
+def install(interp, session):
+    stream = session.stream
+
+    def ev_to_map(e):
+        return {'id': e['id'], 'ts': e['ts'], 'kind': e['kind'], 'text': e['text'] or '',
+                'ref': e['ref'] if e['ref'] is not None else 0}
+
+    def emit(kind, text='', ref=None):
+        try:
+            e = stream.emit(kind, text, ref=ref)
+        except Exception as ex:
+            raise KalebError(str(ex))
+        return e['id'] if e else 0
+
+    def fork(name):
+        try:
+            return stream.fork(name)
+        except ValueError as ex:
+            raise KalebError(str(ex))
+
+    def switch(name):
+        try:
+            return stream.switch(name)
+        except ValueError as ex:
+            raise KalebError(str(ex))
+
+    def void(i):
+        try:
+            return stream.emit('void', '', ref=int(i))['id']
+        except Exception as ex:
+            raise KalebError(str(ex))
+
+    def undo():
+        try:
+            e = stream.undo()
+        except Exception as ex:
+            raise KalebError(str(ex))
+        return KSome(ev_to_map(e)) if e else NONE
+
+    interp.register_module('Stream', {
+        'emit': Builtin('emit', emit),
+        'of': Builtin('of', lambda k: [ev_to_map(e) for e in stream.of(k)]),
+        'search': Builtin('search', lambda q: [ev_to_map(e) for e in stream.search(q)]),
+        'recent': Builtin('recent', lambda n: [ev_to_map(e) for e in
+                          [x for x in stream.visible() if x['kind'] not in ('void',)][-n:]]),
+        'rewindTo': Builtin('rewindTo', lambda ts: stream.rewind_to(float(ts))),
+        'now': Builtin('now', stream.now),
+        'isPast': Prop(lambda: stream.cursor is not None),
+        'cursor': Prop(lambda: NONE if stream.cursor is None else KSome(stream.cursor)),
+        'branch': Prop(lambda: stream.branch),
+        'branches': Prop(lambda: list(stream.branches.keys())),
+        'fork': Builtin('fork', fork),
+        'switch': Builtin('switch', switch),
+        'void': Builtin('void', void),
+        'undo': Builtin('undo', undo),
+        'count': Prop(lambda: len(stream.visible())),
+    })
+
+    def when_parse(s):
+        ts = parse_when(s)
+        return NONE if ts is None else KSome(ts)
+
+    interp.register_module('Time', {
+        'now': Prop(time.time),
+        'nowMillis': Prop(lambda: int(time.time() * 1000)),
+        'ago': Builtin('ago', ago),
+        'clock': Builtin('clock', lambda ts: time.strftime('%H:%M:%S', time.localtime(ts))),
+        'format': Builtin('format', lambda ts, f: time.strftime(f, time.localtime(ts))),
+        'parse': Builtin('parse', when_parse),
+        'duration': Builtin('duration', human_duration),
+        'date': Prop(lambda: time.strftime('%A, %d %B %Y')),
+        'time': Prop(lambda: time.strftime('%H:%M')),
+    })
+
+    def read(path):
+        path = os.path.expanduser(path)
+        try:
+            with open(path, errors='replace') as f:
+                return f.read(20000)
+        except OSError as ex:
+            raise KalebError(f'cannot read {path}: {ex.strerror}')
+
+    def poweroff(reboot=False):
+        cmd = 'reboot' if reboot else 'poweroff'
+        session.request_power(cmd)
+        return None
+
+    mem = lambda: mem_info()
+    interp.register_module('Sys', {
+        'hostname': Prop(socket.gethostname),
+        'kernel': Prop(lambda: os.uname().release),
+        'uptime': Prop(uptime_seconds),
+        'cpu': Prop(cpu_fraction),
+        'memUsedMB': Prop(lambda: mem()[0]),
+        'memTotalMB': Prop(lambda: mem()[1]),
+        'diskUsedMB': Prop(lambda: disk_info()[0]),
+        'diskTotalMB': Prop(lambda: disk_info()[1]),
+        'load': Prop(lambda: float(_read('/proc/loadavg').split()[0] or 0)),
+        'ips': Prop(lambda: [(a, b) for a, b in ip_addresses()]),
+        'top': Builtin('top', lambda n=8: [(p[2], p[1], p[0]) for p in top_processes(n)]),
+        'sh': Builtin('sh', run_sh),
+        'run': Builtin('run', lambda args, t=20: run_args(args, t)[1]),
+        'runOk': Builtin('runOk', lambda args, t=20: run_args(args, t)[0] == 0),
+        'priv': Builtin('priv', priv),
+        'job': Builtin('job', lambda label, steps: session.start_job(label, steps)),
+        'online': Prop(is_online),
+        'isRoot': Prop(lambda: os.geteuid() == 0),
+        'read': Builtin('read', read),
+        'poweroff': Builtin('poweroff', lambda: poweroff(False)),
+        'reboot': Builtin('reboot', lambda: poweroff(True)),
+        'user': Prop(lambda: os.environ.get('USER', 'kaleb')),
+        'isLive': Prop(lambda: os.path.exists('/run/live') or os.path.exists('/lib/live')),
+    })
+
+    def wifi_scan():
+        out = nm(['-t', '-f', 'IN-USE,SSID,SIGNAL,SECURITY', 'dev', 'wifi', 'list', '--rescan', 'yes'], 25)
+        seen, rows = set(), []
+        for line in out.splitlines():
+            p = nm_split(line)
+            if len(p) < 4 or not p[1] or p[1] in seen:
+                continue
+            seen.add(p[1])
+            rows.append((p[1], int(p[2] or 0), p[3] or 'open', p[0] == '*'))
+        rows.sort(key=lambda r: -r[1])
+        return rows
+
+    def wifi_connect(ssid, pw=''):
+        args = ['dev', 'wifi', 'connect', ssid] + (['password', pw] if pw else [])
+        nm(args, 60)
+        return True
+
+    def devices():
+        out = nm(['-t', '-f', 'DEVICE,TYPE,STATE,CONNECTION', 'dev'])
+        return [tuple(nm_split(l)[:4]) for l in out.splitlines() if l and not l.startswith('lo:')]
+
+    def radio(on):
+        nm(['radio', 'wifi', 'on' if on else 'off'])
+        return on
+
+    interp.register_module('Net', {
+        'wifiScan': Builtin('wifiScan', wifi_scan),
+        'wifiConnect': Builtin('wifiConnect', wifi_connect),
+        'devices': Prop(devices),
+        'disconnect': Builtin('disconnect', lambda dev: nm(['dev', 'disconnect', dev])),
+        'connect': Builtin('connect', lambda dev: nm(['dev', 'connect', dev], 45)),
+        'wifiRadio': Builtin('wifiRadio', radio),
+        'online': Prop(is_online),
+        'ips': Prop(lambda: [(a, b) for a, b in ip_addresses()]),
+        'dns': Prop(lambda: [l.split()[1] for l in _read('/etc/resolv.conf').splitlines()
+                             if l.startswith('nameserver') and len(l.split()) > 1]),
+    })
+
+    interp.register_module('UI', {
+        'theme': Builtin('theme', session.set_theme),
+        'themes': Prop(lambda: list(session.THEMES)),
+    })
+
+    interp.register('Card', Builtin('Card', lambda t, b='': Card(t, b)))
+    interp.register('Table', Builtin('Table', lambda h, r: Table(h, r)))
+    interp.register('Bars', Builtin('Bars', lambda r: Bars(r)))
+    interp.register('intent', Builtin('intent', session.define_intent))
+    from kaleb.circuit import Circuit
+
+    def find_circuit(name):
+        c = interp.globals.vars.get(name)
+        if c is None:
+            for k, v in interp.globals.vars.items():
+                if k.lower() == name.lower() and isinstance(v, Circuit):
+                    return KSome(v)
+        return KSome(c) if isinstance(c, Circuit) else NONE
+
+    interp.register_module('Kaleb', {
+        'circuit': Builtin('circuit', find_circuit),
+        'circuits': Prop(lambda: list(interp.circuits)),
+        'eval': Builtin('eval', lambda code: interp.run(code)),
+        'version': Prop(lambda: __import__('kaleb').__version__),
+        'intents': Prop(lambda: sorted((i.patterns[0], i.help.split(' - ', 1)[-1]) for i in session.intents)),
+    })

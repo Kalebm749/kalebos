@@ -1,0 +1,5 @@
+build/work/
+build/build.log
+*.iso
+__pycache__/
+*.pyc
