@@ -1,0 +1,28 @@
+sealed trait Shape
+case class Circle(r: Double) extends Shape
+case class Rect(w: Double, h: Double) extends Shape
+def area(s: Shape): Double = s match { case Circle(r) => 3 * r * r; case Rect(w, h) => w * h }
+println(area(Circle(2.0)) + area(Rect(2.0, 3.0)))
+println(Circle(1.0) == Circle(1.0)); println(Rect(1.0, 2.0).copy(h = 9.0))
+class Animal(val name: String) { def speak() = name + " makes a sound"; def kind = "animal" }
+class Dog(name: String) extends Animal(name) { override def speak() = name + " barks"; var tricks = 0; def learn() = { tricks += 1; this } }
+val d = new Dog("Rex"); println(d.speak()); d.learn().learn(); println(d.tricks); println(d.kind)
+trait Greeter { def hi() = "hi from " + id; val id = 7 }
+class Impl() extends Greeter
+println(new Impl().hi())
+object Util { val k = 10; def double(x: Int) = x * 2 }
+println(Util.double(Util.k))
+class Vec(val x: Int, val y: Int) { def +(o: Vec) = new Vec(x + o.x, y + o.y); override def toString = s"Vec($x, $y)" }
+println(new Vec(1, 2) + new Vec(3, 4))
+case class Node(v: Int, next: Option[Node])
+val chain = Node(1, Some(Node(2, None)))
+chain match { case Node(a, Some(Node(b, None))) => println(a + b); case _ => println("no") }
+val shapes: List[Any] = List(Circle(1.0), "str", 5, List(1), Some(2))
+shapes.foreach(s => println(s match { case c: Circle => "circle"; case s: String => "string " + s; case i: Int if i > 3 => "big int"; case l: List[_] => "list"; case Some(v) => "some " + v; case _ => "?" }))
+object Extract { def unapply(s: String): Option[Int] = if (s.startsWith("n")) Some(s.length) else None }
+"nine" match { case Extract(n) => println(n); case _ => println("none") }
+val K = 5
+5 match { case K => println("const"); case _ => println("other") }
+(1, "a") match { case (1, s) => println(s); case _ => () }
+List(1, 2, 3) match { case h :: t => println(h + t.length); case Nil => () }
+3 match { case 1 | 2 => println("low"); case n @ 3 => println(n) }

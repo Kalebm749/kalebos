@@ -19,6 +19,8 @@ class Interpreter(StdMixin):
         self._disp = {}
         self.install_builtins()
         C.install(self)
+        from . import meta
+        meta.install(self)
 
     # ---------- public API ----------
     def register(self, name, value):
@@ -48,9 +50,9 @@ class Interpreter(StdMixin):
             except BaseException as e:  # noqa
                 res['e'] = KalebError(f'internal error: {type(e).__name__}: {e}')
 
-        sys.setrecursionlimit(60000)
+        sys.setrecursionlimit(400000)
         old = threading.stack_size()
-        threading.stack_size(256 * 1024 * 1024)
+        threading.stack_size(1024 * 1024 * 1024)
         th = threading.Thread(target=target)
         th.start()
         threading.stack_size(old)
@@ -70,6 +72,7 @@ class Interpreter(StdMixin):
         return h(n, env)
 
     def e_nop(self, n, env): return None
+    def e_hostcall(self, n, env): return self.call_value(n[1], [], {})
     def e_num(self, n, env): return n[1]
     def e_str(self, n, env): return n[1]
     def e_bool(self, n, env): return n[1]
@@ -236,6 +239,8 @@ class Interpreter(StdMixin):
                 exc = KExc('ArithmeticException', '/ by zero')
             except KalebError as e:
                 exc = KExc('RuntimeException', str(e))
+                exc.final = getattr(e, 'final', False)
+                exc.lvl = 0
             if cases:
                 for pat, guard, b in cases:
                     e2 = Env(env)
@@ -452,6 +457,9 @@ class Interpreter(StdMixin):
 
     # ---------- classes ----------
     def instantiate(self, cls, args, kwargs):
+        ctor = getattr(cls, 'ctor', None)
+        if ctor is not None:
+            return self.call_value(ctor, [list(args), dict(kwargs)], {})
         obj = KObj(cls, Env(cls.env))
         obj.env.vars['this'] = obj
         self.init_class(cls, obj, args, kwargs)

@@ -1,0 +1,213 @@
+// Kaleb's lexer, written in Kaleb. Produces (kind, value, line) tuples; kinds: num str istr id kw op nl eof.
+
+val KEYWORDS: List[String] = List("val", "var", "def", "if", "else", "while", "for", "yield", "match", "case", "class", "object", "trait", "extends", "with",
+  "new", "true", "false", "null", "return", "try", "catch", "finally", "throw", "import", "this", "type")
+val MODIFIERS: List[String] = List("override", "private", "protected", "final", "sealed", "abstract", "implicit", "lazy")
+val OPS2: List[String] = List(":+", "=>", "<-", "->", "::", "==", "!=", "<=", ">=", "&&", "||", "++", "+=", "-=", "*=", "/=")
+val OPS1: String = "+-*/%<>!=.,;:()[]{}|@&^~"
+val CONT: List[String] = List("-->", "+", "-", "*", "/", "%", "&&", "||", "==", "!=", "<", ">", "<=", ">=", "=", "=>", "<-", "->", "::", ",", ".", "(", "[", "{", ":", "++", "+=", "-=", "*=", "/=", "|", "&", "^")
+val CONT_WORDS: List[String] = List("else", "match", "yield", "catch", "finally")
+
+def lxErr(msg: String): Any = Meta.failFinal(msg)
+
+def lxAt(s: String, i: Int): String = if (i >= 0 && i < s.length) s.charAt(i) else ""
+def lxHas(s: String, i: Int, lit: String): Boolean = s.slice(i, i + lit.length) == lit
+def lxDigit(c: String): Boolean = c != "" && c.isDigit
+def lxIdStart(c: String): Boolean = c != "" && (c.isLetter || c == "_")
+def lxIdChar(c: String): Boolean = c != "" && (c.isLetterOrDigit || c == "_")
+def lxWs(c: String): Boolean = c == " " || c == "\t" || c == "\r" || c == "\n"
+
+def lxEsc(c: String): String = {
+  if (c == "n") "\n" else if (c == "t") "\t" else if (c == "r") "\r" else if (c == "0") "\0" else c
+}
+
+// the identifier starting at i
+def lxIdent(s: String, i: Int): String = {
+  var j = i
+  while (lxIdChar(lxAt(s, j))) { j = j + 1 }
+  s.slice(i, j)
+}
+
+// returns (parts, nextIndex); s(i) is the first character after the opening quote(s)
+def lxString(s: String, start: Int, triple: Boolean, interp: Boolean): (List[Any], Int) = {
+  var parts: List[Any] = List()
+  var buf = ""
+  var i = start
+  val n = s.length
+  val close = if (triple) "\"\"\"" else "\""
+  var done = false
+  while (!done) {
+    if (i >= n) { lxErr("unterminated string") }
+    if (lxHas(s, i, close)) {
+      if (triple) { while (lxHas(s, i + close.length, "\"")) { buf = buf + "\""; i = i + 1 } }
+      i = i + close.length
+      done = true
+    } else {
+      val c = s.charAt(i)
+      if (c == "\\" && !triple) {
+        val nx = lxAt(s, i + 1)
+        buf = buf + lxEsc(nx)
+        i = i + 2
+      } else if (c == "\n" && !triple) {
+        lxErr("newline in string literal")
+      } else if (interp && c == "$" && lxAt(s, i + 1) == "$") {
+        buf = buf + "$"
+        i = i + 2
+      } else if (interp && c == "$" && lxAt(s, i + 1) == "{") {
+        var depth = 1
+        var j = i + 2
+        while (j < n && depth > 0) {
+          val d = s.charAt(j)
+          if (d == "{") { depth = depth + 1 } else if (d == "}") { depth = depth - 1 }
+          j = j + 1
+        }
+        if (buf != "") { parts = parts :+ ("lit", buf); buf = "" }
+        parts = parts :+ ("expr", s.slice(i + 2, j - 1))
+        i = j
+      } else if (interp && c == "$" && lxIdStart(lxAt(s, i + 1))) {
+        val id = lxIdent(s, i + 1)
+        if (buf != "") { parts = parts :+ ("lit", buf); buf = "" }
+        parts = parts :+ ("expr", id)
+        i = i + 1 + id.length
+      } else {
+        buf = buf + c
+        i = i + 1
+      }
+    }
+  }
+  if (buf != "" || parts.isEmpty) { parts = parts :+ ("lit", buf) }
+  (parts, i)
+}
+
+// does what follows the newline at i continue the statement? (whitespace and comments, then .x --> && || else match yield catch finally)
+def lxContNext(s: String, i: Int): Boolean = {
+  var j = i
+  var go = true
+  while (go) {
+    val c = lxAt(s, j)
+    if (c != "" && lxWs(c)) { j = j + 1 }
+    else if (lxHas(s, j, "//")) { while (j < s.length && s.charAt(j) != "\n") { j = j + 1 } }
+    else { go = false }
+  }
+  if (lxAt(s, j) == "." && asciiIdStart(lxAt(s, j + 1))) true
+  else if (lxHas(s, j, "-->") || lxHas(s, j, "&&") || lxHas(s, j, "||")) true
+  else if (lxIdStart(lxAt(s, j))) {
+    val w = lxIdent(s, j)
+    CONT_WORDS.contains(w)
+  }
+  else false
+}
+
+def lxNumber(s: String, i: Int): (Any, Int) = {
+  var j = i
+  while (lxDigit(lxAt(s, j))) { j = j + 1 }
+  var isFloat = false
+  if (lxAt(s, j) == "." && lxDigit(lxAt(s, j + 1))) {
+    isFloat = true
+    j = j + 1
+    while (lxDigit(lxAt(s, j))) { j = j + 1 }
+  }
+  val e = lxAt(s, j)
+  if (e == "e" || e == "E") {
+    var k = j + 1
+    if (lxAt(s, k) == "+" || lxAt(s, k) == "-") { k = k + 1 }
+    if (lxDigit(lxAt(s, k))) {
+      while (lxDigit(lxAt(s, k))) { k = k + 1 }
+      isFloat = true
+      j = k
+    }
+  }
+  val txt = s.slice(i, j)
+  (if (isFloat) txt.toDouble else txt.toInt, j)
+}
+
+def tokenize(src: String): List[Any] = {
+  var toks: List[Any] = List()
+  var stack: List[String] = List()
+  var i = 0
+  var line = 1
+  val n = src.length
+  def emit(kind: String, v: Any): Unit = { toks = toks :+ (kind, v, line) }
+  def lastIs(kind: String): Boolean = toks.nonEmpty && toks.last._1 == kind
+  while (i < n) {
+    val c = src.charAt(i)
+    if (c == "\n") {
+      line = line + 1
+      i = i + 1
+      val inBrackets = stack.nonEmpty && (stack.last == "(" || stack.last == "[")
+      if (inBrackets) { () }
+      else if (toks.nonEmpty && (lastIs("nl") || (lastIs("op") && CONT.contains(toks.last._2)))) { () }
+      else if (toks.isEmpty) { () }
+      else if (lxContNext(src, i)) { () }
+      else { emit("nl", "\n") }
+    }
+    else if (c == " " || c == "\t" || c == "\r") { i = i + 1 }
+    else if (lxHas(src, i, "//")) { while (i < n && src.charAt(i) != "\n") { i = i + 1 } }
+    else if (lxHas(src, i, "/*")) {
+      val j = src.indexOf("*/", i + 2)
+      if (j < 0) { lxErr("unterminated comment") }
+      line = line + src.slice(i, j).count(ch => ch == "\n")
+      i = j + 2
+    }
+    else if (lxDigit(c)) {
+      val (v, j) = lxNumber(src, i)
+      emit("num", v)
+      i = j
+      if (i < n && (src.charAt(i) == "L" || src.charAt(i) == "l") && !(i + 1 < n && src.charAt(i + 1).isLetterOrDigit)) { i = i + 1 }
+    }
+    else if (lxIdStart(c)) {
+      val w = lxIdent(src, i)
+      val after = i + w.length
+      if (w == "s" && lxHas(src, after, "\"")) {
+        val triple = lxHas(src, after, "\"\"\"")
+        val (parts, j) = lxString(src, after + (if (triple) 3 else 1), triple, true)
+        i = j
+        line = line + parts.map(pt => if (pt._1 == "lit") pt._2.count(ch => ch == "\n") else 0).sum
+        emit("istr", parts)
+      } else {
+        i = after
+        if (w == "_") { emit("op", "_") }
+        else if (KEYWORDS.contains(w)) { emit("kw", w) }
+        else { emit("id", w) }
+      }
+    }
+    else if (c == "\"") {
+      val triple = lxHas(src, i, "\"\"\"")
+      val (parts, j) = lxString(src, i + (if (triple) 3 else 1), triple, false)
+      i = j
+      val text = if (parts.nonEmpty) parts.head._2 else ""
+      line = line + text.count(ch => ch == "\n")
+      emit("str", text)
+    }
+    else if (c == "'") {
+      var j = i + 1
+      var ch = ""
+      if (lxAt(src, j) == "\\") { ch = lxEsc(lxAt(src, j + 1)); j = j + 2 } else { ch = lxAt(src, j); j = j + 1 }
+      if (j >= n || src.charAt(j) != "'") { lxErr("line " + line + ": bad char literal") }
+      emit("str", ch)
+      i = j + 1
+    }
+    else if (lxHas(src, i, "-->")) { emit("op", "-->"); i = i + 3 }
+    else if (OPS2.contains(src.slice(i, i + 2))) { emit("op", src.slice(i, i + 2)); i = i + 2 }
+    else if (OPS1.contains(c)) {
+      if (c == "(" || c == "[" || c == "{") { stack = stack :+ c }
+      else if ((c == ")" || c == "]" || c == "}") && stack.nonEmpty) { stack = stack.init }
+      if (c == ";") { if (toks.nonEmpty && !lastIs("nl")) { emit("nl", ";") } }
+      else { emit("op", c) }
+      i = i + 1
+    }
+    else { lxErr("line " + line + ": unexpected character " + pyRepr(c)) }
+  }
+  if (toks.nonEmpty && !lastIs("nl")) { emit("nl", "\n") }
+  emit("eof", null)
+  toks
+}
+
+// Python's repr for the few kinds of token values that appear in error messages
+def pyRepr(v: Any): String = {
+  if (v == null) "None"
+  else if (Meta.isType(v, "String")) { if (v.contains("'") && !v.contains("\"")) "\"" + v + "\"" else "'" + v.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n") + "'" }
+  else Meta.show(v)
+}
+
+def asciiIdStart(c: String): Boolean = c != "" && ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c == "_")

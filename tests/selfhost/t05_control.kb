@@ -1,0 +1,17 @@
+var i = 0
+while (i < 3) { i += 1 }
+println(i)
+println(for (i <- 1 to 3; j <- 1 to 2 if i != j) yield i * 10 + j)
+for (i <- 1 to 2) println(i)
+for { x <- List(1, 2); y <- List("a") } println(x + y)
+println(try { 1 / 0 } catch { case e: ArithmeticException => -1 })
+println(try { throw new RuntimeException("x") } catch { case e: Exception => e.getMessage })
+def f() = try { 1 } finally { println("fin") }
+println(f())
+def g(n: Int): Int = try { if (n > 0) throw new IllegalArgumentException("neg") else n } catch { case e: IllegalArgumentException => -1 } finally { println("done") }
+println(g(1)); println(g(0))
+try { List(1).head; Map("a" -> 1)("zz") } catch { case e: Exception => println("caught") }
+val r = try { "ok".toInt } catch { case e: Exception => 0 }
+println(r)
+println(try { 5 match { case 6 => 1 } } catch { case e: Exception => "match error" })
+var total = 0; List(1, 2, 3).foreach { x => total += x }; println(total)

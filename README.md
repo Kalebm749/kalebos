@@ -44,6 +44,10 @@ forest-green glass, a dusk sky fading to red. Themes: `aero` (default), `copper`
 **Software:** `install <pkg>`, `remove <pkg>`, `apps <word>` (search), `update`, `upgrade`, `software`.
 Installs run in the background and the Stream tells you when they finish. Packages come from the Debian archive (apt).
 
+## Kaleb in Kaleb
+
+Kaleb's lexer, parser and evaluator are written in Kaleb and can run themselves: `kaleb --self prog.kb`, `kaleb --self2 prog.kb`. Python remains the bootstrap and runtime. See [docs/SELFHOST.md](docs/SELFHOST.md).
+
 ## The IDE
 
 Say `ide`. A full development environment written in Kaleb itself: projects, editor, completion, rename, diagnostics, run, tests, a circuit debugger and Stream-backed history. See [docs/IDE.md](docs/IDE.md).

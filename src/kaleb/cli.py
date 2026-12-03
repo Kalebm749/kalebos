@@ -6,6 +6,8 @@ from .values import show
 
 USAGE = """Kaleb %s
 usage: kaleb [file.kb]      run a program
+       kaleb --self file.kb   run it with the Kaleb-written Kaleb (lexer, parser and evaluator in Kaleb)
+       kaleb --self2 file.kb  ... inside a second copy of itself (the fixed point; slow)
        kaleb -e 'code'      evaluate an expression
        kaleb                interactive REPL"""
 
@@ -50,6 +52,10 @@ def main(argv=None):
             repl(it)
         elif argv[0] in ('-h', '--help'):
             print(USAGE % __version__)
+        elif argv[0] in ('--self', '--self2') and len(argv) > 1:
+            from . import selfhost
+            with open(argv[1]) as f:
+                selfhost.run(f.read(), 2 if argv[0] == '--self2' else 1)
         elif argv[0] == '-e':
             v = it.run(argv[1])
             if v is not None:

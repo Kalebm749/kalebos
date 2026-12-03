@@ -1,0 +1,12 @@
+val xs = List(5, 3, 8, 1)
+println(xs.sorted); println(xs.max); println(xs.sum); println(xs.take(2)); println(xs.drop(2)); println(xs.zip(List("a", "b")))
+println(xs.groupBy(_ % 2)); println(xs.exists(_ > 7)); println(xs.forall(_ > 0)); println(xs.find(_ > 4)); println(xs.indexOf(8))
+println(xs.flatMap(x => List(x, x))); println(xs.mkString("-")); println(xs.reduce(_ + _)); println(xs.zipWithIndex.map { case (x, i) => x * i })
+val s = "Hello, World"
+println(s.toUpperCase); println(s.length); println(s.substring(7)); println(s.contains("World")); println(s.replace("l", "L")); println(s.reverse)
+println(s.split(", ").map(_.toLowerCase).toList); println(s.charAt(1)); println(s.indexOf("o")); println(s.trim); println(s.startsWith("He"))
+val m = Map("a" -> 1, "b" -> 2)
+println(m.keys.toList); println(m.map { case (k, v) => k + v }); println(m.get("a")); println(m.contains("z")); println(m.getOrElse("z", 0))
+println(math.sqrt(16.0)); println(math.max(2, 9)); println(10.toDouble / 4); println(3.7.toInt); println(Math.floor(2.5))
+println((1 to 10 by 3).toList); println(List.fill(3)("x")); println(List.range(0, 4)); println(Option(null).getOrElse("dflt"))
+println(1 == 1.0); println("a" < "b"); println(List(1, 2) == List(1, 2)); println((1, 2) == (1, 2))

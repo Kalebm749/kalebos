@@ -1,0 +1,4 @@
+class A(val n: Int) { def boom() = n / 0 }
+val a = new A(1)
+println("go")
+a.boom()

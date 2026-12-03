@@ -1,0 +1,682 @@
+// Kaleb's parser, written in Kaleb: tokens -> the tuple AST that eval.kb (and the host interpreter) run.
+// A line-for-line port of the original; tests/selfhost_diff.py checks both produce identical trees.
+
+val BINPREC: Map[String, Int] = Map("-->" -> 1, "||" -> 2, "&&" -> 3, "==" -> 4, "!=" -> 4, "<" -> 5, ">" -> 5, "<=" -> 5, ">=" -> 5,
+  "::" -> 6, ":+" -> 6, "+" -> 7, "-" -> 7, "++" -> 7, "->" -> 7, "*" -> 8, "/" -> 8, "%" -> 8)
+val EXPR_START_OPS: List[String] = List("(", "{", "-", "!", "_", "[")
+
+var T: List[Any] = List()
+var pos: Int = 0
+var phc: Int = 0
+
+def t1(a: Any): Any = Meta.tuple(List(a))
+
+// ---------------------------------------------------------------- token helpers
+def pk(k: Int): Any = T(Math.min(pos + k, T.length - 1))
+def isOp(v: String, k: Int): Boolean = { val t = pk(k); t._1 == "op" && t._2 == v }
+def isKw(v: String, k: Int): Boolean = { val t = pk(k); t._1 == "kw" && t._2 == v }
+def nextTok(): Any = { val t = T(pos); if (t._1 != "eof") { pos = pos + 1 }; t }
+def acceptOp(v: String): Boolean = { if (isOp(v, 0)) { pos = pos + 1; true } else false }
+def acceptKw(v: String): Boolean = { if (isKw(v, 0)) { pos = pos + 1; true } else false }
+def perr(msg: String): Any = { val t = pk(0); Meta.failFinal("line " + t._3 + ": " + msg + " (near " + pyRepr(t._2) + ")") }
+def expectOp(v: String): Unit = { if (!acceptOp(v)) { perr("expected '" + v + "'") } }
+def expectId(): String = { val t = pk(0); if (t._1 != "id") { perr("expected identifier") }; pos = pos + 1; t._2 }
+def skipNl(): Unit = { while (pk(0)._1 == "nl") { pos = pos + 1 } }
+def isMod(): Boolean = pk(0)._1 == "id" && MODIFIERS.contains(pk(0)._2)
+
+// ---------------------------------------------------------------- program / statements
+def parseProgram(): Any = {
+  val stmts = parseStmts(() => pk(0)._1 == "eof")
+  ("block", stmts, false)
+}
+
+def parseStmts(stop: () => Boolean): List[Any] = {
+  var stmts: List[Any] = List()
+  skipNl()
+  while (!stop()) {
+    if (pk(0)._1 == "eof") { perr("unexpected end of input") }
+    val ln = pk(0)._3
+    val st = parseStmt()
+    Meta.markLine(st, ln)
+    stmts = stmts :+ st
+    if (!stop() && pk(0)._1 != "nl") { perr("expected end of statement") }
+    skipNl()
+  }
+  stmts
+}
+
+def parseStmt(): Any = {
+  val t0 = pk(0)
+  if (t0._1 == "id" && (t0._2 == "circuit" || t0._2 == "component") && pk(1)._1 == "id" && (isOp("{", 2) || isOp("(", 2))) { parseCircuit() }
+  else {
+    while (isMod()) { pos = pos + 1 }
+    val t = pk(0)
+    if (t._1 == "kw") {
+      val k = t._2
+      if (k == "import") {
+        var parts: List[String] = List()
+        while (pk(0)._1 != "nl" && pk(0)._1 != "eof") { parts = parts :+ Meta.show(pk(0)._2); pos = pos + 1 }
+        ("import", if (parts.nonEmpty && parts.head == "import") parts.tail.mkString("") else parts.mkString(""))
+      }
+      else if (k == "val" || k == "var") { parseVal() }
+      else if (k == "def") { parseDef() }
+      else if (k == "class" || k == "object" || k == "trait") { parseClass(false) }
+      else if (k == "case" && (isKw("class", 1) || isKw("object", 1))) { pos = pos + 1; parseClass(true) }
+      else if (k == "type") {
+        while (pk(0)._1 != "nl" && pk(0)._1 != "eof") { pos = pos + 1 }
+        t1("nop")
+      }
+      else { parseExprStmt() }
+    }
+    else { parseExprStmt() }
+  }
+}
+
+def parseCircuit(): Any = {
+  pos = pos + 1
+  val name = expectId()
+  val params = if (isOp("(", 0)) parseParams() else List()
+  skipNl()
+  expectOp("{")
+  val body = parseStmts(() => isOp("}", 0))
+  expectOp("}")
+  ("circuit", name, params, body)
+}
+
+def parseVal(): Any = {
+  val mutable = nextTok()._2 == "var"
+  val pat = if (pk(0)._1 == "id" && (isOp(":", 1) || isOp("=", 1))) ("pvar", nextTok()._2) else parsePattern()
+  var ann: Any = null
+  if (acceptOp(":")) { ann = skipType() }
+  expectOp("=")
+  skipNl()
+  val e = parseExpr()
+  val node = ("val", pat, e, mutable)
+  if (ann != null) { Meta.setType(node, ann) }
+  node
+}
+
+def parseExprStmt(): Any = {
+  val e = parseExpr()
+  val t = pk(0)
+  if (t._1 == "op" && (t._2 == "=" || t._2 == "+=" || t._2 == "-=" || t._2 == "*=" || t._2 == "/=")) {
+    if (e._1 != "id" && e._1 != "member") { perr("invalid assignment target") }
+    pos = pos + 1
+    skipNl()
+    var rhs = parseExpr()
+    if (t._2 != "=") { rhs = ("bin", t._2.slice(0, 1), e, rhs) }
+    ("assign", e, rhs)
+  }
+  else e
+}
+
+// ---------------------------------------------------------------- types (parsed and discarded)
+def skipType(): Any = {
+  var first: Any = null
+  var go = true
+  while (go) {
+    if (acceptOp("(")) {
+      var depth = 1
+      while (depth > 0) {
+        val t = nextTok()
+        if (t._1 == "eof") { perr("bad type") }
+        if (t._1 == "op" && t._2 == "(") { depth = depth + 1 }
+        else if (t._1 == "op" && t._2 == ")") { depth = depth - 1 }
+      }
+    } else {
+      val t = pk(0)
+      if ((t._1 != "id" && t._1 != "kw") || t._2 == "val") { perr("expected type") }
+      pos = pos + 1
+      if (first == null) { first = t._2 }
+      while (isOp(".", 0) && pk(1)._1 == "id") { pos = pos + 2 }
+      if (isOp("[", 0)) { skipBrackets() }
+    }
+    if (acceptOp("*")) { () }
+    if (isOp("=>", 0)) { pos = pos + 1 }
+    else if (isKw("with", 0)) { pos = pos + 1 }
+    else { go = false }
+  }
+  first
+}
+
+def skipBrackets(): Unit = {
+  var depth = 0
+  var done = false
+  while (!done) {
+    val t = nextTok()
+    if (t._1 == "eof") { perr("unbalanced [") }
+    if (t._1 == "op" && t._2 == "[") { depth = depth + 1 }
+    else if (t._1 == "op" && t._2 == "]") {
+      depth = depth - 1
+      if (depth == 0) { done = true }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- definitions
+def parseParams(): List[Any] = {
+  var params: List[Any] = List()
+  var ptypes: List[Any] = List()
+  expectOp("(")
+  var go = true
+  while (go && !isOp(")", 0)) {
+    while (isMod()) { pos = pos + 1 }
+    if (pk(0)._1 == "kw" && (pk(0)._2 == "val" || pk(0)._2 == "var")) { pos = pos + 1 }
+    val name = expectId()
+    var default: Any = null
+    var pt: Any = null
+    if (acceptOp(":")) { pt = skipType() }
+    if (acceptOp("=")) { default = parseExpr() }
+    params = params :+ (name, default)
+    ptypes = ptypes :+ pt
+    if (!acceptOp(",")) { go = false }
+  }
+  expectOp(")")
+  Meta.setPTypes(params, ptypes)
+  params
+}
+
+def parseDef(): Any = {
+  nextTok()
+  val t = nextTok()
+  if (t._1 != "id" && t._1 != "op") { perr("expected method name") }
+  val name = t._2
+  if (isOp("[", 0)) { skipBrackets() }
+  var lists: List[Any] = List()
+  while (isOp("(", 0)) { lists = lists :+ parseParams() }
+  var ret: Any = null
+  if (acceptOp(":")) { ret = skipType() }
+  if (!acceptOp("=")) { t1("nop") }
+  else {
+    skipNl()
+    var body = parseExpr()
+    lists.drop(1).reverse.foreach(params => { body = ("lambda", params, body) })
+    val first = if (lists.nonEmpty) lists.head else null
+    val node = ("def", name, first, body)
+    if (ret != null) { Meta.setType(node, ret) }
+    node
+  }
+}
+
+def parseClass(isCase: Boolean): Any = {
+  val kind = nextTok()._2
+  val name = expectId()
+  if (isOp("[", 0)) { skipBrackets() }
+  val params = if (isOp("(", 0)) parseParams() else List()
+  var parent: Any = null
+  var pargs: List[Any] = List()
+  var traits: List[Any] = List()
+  if (acceptKw("extends")) {
+    parent = expectId()
+    while (acceptOp(".")) { parent = expectId() }
+    if (isOp("[", 0)) { skipBrackets() }
+    if (isOp("(", 0)) { pargs = parseArgs() }
+  }
+  while (acceptKw("with")) {
+    traits = traits :+ expectId()
+    if (isOp("[", 0)) { skipBrackets() }
+  }
+  var body: List[Any] = List()
+  if (isOp("{", 0)) {
+    pos = pos + 1
+    body = parseStmts(() => isOp("}", 0))
+    expectOp("}")
+  }
+  if (kind == "object") ("object", name, parent, pargs, traits, body, isCase)
+  else ("class", name, params, parent, pargs, traits, body, isCase)
+}
+
+// ---------------------------------------------------------------- expressions
+def parseArgs(): List[Any] = {
+  expectOp("(")
+  var args: List[Any] = List()
+  var go = true
+  while (go && !isOp(")", 0)) {
+    if (pk(0)._1 == "id" && isOp("=", 1)) {
+      val name = nextTok()._2
+      pos = pos + 1
+      args = args :+ ("named", name, parseArg())
+    } else { args = args :+ parseArg() }
+    if (!acceptOp(",")) { go = false }
+  }
+  expectOp(")")
+  args
+}
+
+def parseArg(): Any = {
+  val save = phc
+  var e = parseExpr()
+  if (phc != save) { e = wrapPlaceholders(e); phc = save }
+  e
+}
+
+def walkPh(n: Any, names: List[String]): (Any, List[String]) = {
+  if (Meta.isType(n, "Tuple")) {
+    val xs = Meta.tupleList(n)
+    if (xs.nonEmpty && xs.head == "ph") {
+      val nm = "$p" + names.length
+      (("id", nm), names :+ nm)
+    }
+    else if (xs.nonEmpty && xs.head == "lambda") { (n, names) }
+    else {
+      var ns = names
+      var out: List[Any] = List()
+      xs.foreach(x => { val (r, n2) = walkPh(x, ns); ns = n2; out = out :+ r })
+      (Meta.tuple(out), ns)
+    }
+  }
+  else if (Meta.isType(n, "List")) {
+    var ns = names
+    var out: List[Any] = List()
+    n.foreach(x => { val (r, n2) = walkPh(x, ns); ns = n2; out = out :+ r })
+    (out, ns)
+  }
+  else (n, names)
+}
+
+def wrapPlaceholders(e: Any): Any = {
+  val (body, names) = walkPh(e, List())
+  ("lambda", names.map(nm => (nm, null)), body)
+}
+
+def parseExpr(): Any = {
+  val t = pk(0)
+  if (t._1 == "id" && isOp("=>", 1)) {
+    pos = pos + 2
+    skipNl()
+    ("lambda", List((t._2, null)), parseExpr())
+  }
+  else if (t._1 == "op" && t._2 == "(" && lambdaAhead()) {
+    val params = parseParams()
+    expectOp("=>")
+    skipNl()
+    ("lambda", params, parseExpr())
+  }
+  else if (t._1 == "kw" && t._2 == "if") { parseIf() }
+  else if (t._1 == "kw" && t._2 == "while") {
+    pos = pos + 1
+    expectOp("(")
+    val c = parseExpr()
+    expectOp(")")
+    skipNl()
+    ("while", c, parseExpr())
+  }
+  else if (t._1 == "kw" && t._2 == "for") { parseFor() }
+  else if (t._1 == "kw" && t._2 == "try") { parseTry() }
+  else if (t._1 == "kw" && t._2 == "throw") { pos = pos + 1; ("throw", parseExpr()) }
+  else if (t._1 == "kw" && t._2 == "return") {
+    pos = pos + 1
+    if (pk(0)._1 == "nl" || pk(0)._1 == "eof" || isOp("}", 0)) ("return", null) else ("return", parseExpr())
+  }
+  else {
+    var e = parseBinary(0)
+    if (isKw("match", 0)) { pos = pos + 1; e = ("match", e, parseCases()) }
+    e
+  }
+}
+
+def lambdaAhead(): Boolean = {
+  var depth = 0
+  var k = 0
+  var result = false
+  var done = false
+  while (!done) {
+    val t = pk(k)
+    if (t._1 == "eof") { done = true }
+    else {
+      if (t._1 == "op") {
+        if (t._2 == "(") { depth = depth + 1 }
+        else if (t._2 == ")") {
+          depth = depth - 1
+          if (depth == 0) { result = isOp("=>", k + 1); done = true }
+        }
+      }
+      k = k + 1
+    }
+  }
+  result
+}
+
+def parseIf(): Any = {
+  pos = pos + 1
+  expectOp("(")
+  val c = parseExpr()
+  expectOp(")")
+  skipNl()
+  val a = parseExpr()
+  val save = pos
+  skipNl()
+  if (acceptKw("else")) {
+    skipNl()
+    ("if", c, a, parseExpr())
+  } else {
+    pos = save
+    ("if", c, a, null)
+  }
+}
+
+def parseFor(): Any = {
+  pos = pos + 1
+  val close = if (isOp("(", 0)) ")" else "}"
+  if (close == "}" && !isOp("{", 0)) { perr("expected ( or { after for") }
+  pos = pos + 1
+  var items: List[Any] = List()
+  skipNl()
+  while (!isOp(close, 0)) {
+    if (acceptKw("if")) { items = items :+ ("guard", parseExpr()) }
+    else if (isKw("val", 0)) {
+      pos = pos + 1
+      val pat = parsePattern()
+      expectOp("=")
+      items = items :+ ("let", pat, parseExpr())
+    } else {
+      val pat = parsePattern()
+      expectOp("<-")
+      items = items :+ ("gen", pat, parseExpr())
+    }
+    while (pk(0)._1 == "nl") { pos = pos + 1 }
+  }
+  expectOp(close)
+  skipNl()
+  val isYield = acceptKw("yield")
+  skipNl()
+  ("for", items, parseExpr(), isYield)
+}
+
+def parseTry(): Any = {
+  pos = pos + 1
+  val body = parseExpr()
+  var cases: Any = null
+  var fin: Any = null
+  var save = pos
+  skipNl()
+  if (acceptKw("catch")) {
+    cases = parseCases()
+    save = pos
+    skipNl()
+  }
+  if (acceptKw("finally")) { fin = parseExpr() }
+  else { pos = save }
+  ("try", body, cases, fin)
+}
+
+def parseCases(): List[Any] = {
+  skipNl()
+  expectOp("{")
+  var cases: List[Any] = List()
+  skipNl()
+  while (isKw("case", 0)) {
+    pos = pos + 1
+    val pat = parsePattern()
+    var guard: Any = null
+    if (acceptKw("if")) { guard = parseExpr() }
+    expectOp("=>")
+    val body = parseStmts(() => isKw("case", 0) || isOp("}", 0))
+    cases = cases :+ (pat, guard, ("block", body, true))
+  }
+  expectOp("}")
+  cases
+}
+
+def parseBinary(minp: Int): Any = {
+  var left = parseUnary()
+  var go = true
+  while (go) {
+    val t = pk(0)
+    if (t._1 == "op" && BINPREC.contains(t._2)) {
+      val op = t._2
+      val prec = BINPREC(op)
+      if (prec < minp) { go = false }
+      else {
+        pos = pos + 1
+        skipNl()
+        val right = parseBinary(if (op == "::") prec else prec + 1)
+        left = ("bin", op, left, right)
+      }
+    }
+    else if (t._1 == "id" && minp <= 1 && infixOperandAhead()) {
+      pos = pos + 1
+      val right = parseBinary(2)
+      left = ("call", ("member", left, t._2), List(right))
+    }
+    else { go = false }
+  }
+  left
+}
+
+def infixOperandAhead(): Boolean = {
+  val n = pk(1)
+  if (n._1 == "num" || n._1 == "str" || n._1 == "istr" || n._1 == "id") true
+  else if (n._1 == "kw" && (n._2 == "true" || n._2 == "false" || n._2 == "null" || n._2 == "this" || n._2 == "new" || n._2 == "if")) true
+  else n._1 == "op" && EXPR_START_OPS.contains(n._2)
+}
+
+def parseUnary(): Any = {
+  val t = pk(0)
+  if (t._1 == "op" && (t._2 == "-" || t._2 == "!" || t._2 == "+")) {
+    pos = pos + 1
+    val operand = parseUnary()
+    if (t._2 == "-" && operand._1 == "num") ("num", Meta.neg(operand._2)) else ("un", t._2, operand)
+  }
+  else parsePostfix()
+}
+
+def parsePostfix(): Any = {
+  var e = parsePrimary()
+  var go = true
+  while (go) {
+    val t = pk(0)
+    if (t._1 != "op") { go = false }
+    else {
+      val v = t._2
+      if (v == ".") {
+        pos = pos + 1
+        val nt = nextTok()
+        if (nt._1 != "id" && nt._1 != "kw") { perr("expected member name") }
+        e = ("member", e, nt._2)
+      }
+      else if (v == "(") { e = ("call", e, parseArgs()) }
+      else if (v == "[") { skipBrackets() }
+      else if (v == "{" && (e._1 == "call" || e._1 == "member" || e._1 == "id") && blockLambdaAhead()) { e = ("call", e, List(parseBlockLambda())) }
+      else { go = false }
+    }
+  }
+  e
+}
+
+// `{` starts a lambda or a case block (as opposed to a plain block): x =>, (a, b) =>, case
+def blockLambdaAhead(): Boolean = {
+  var k = 1
+  while (pk(k)._1 == "nl") { k = k + 1 }
+  lambdaStartAt(k)
+}
+
+def lambdaStartAt(k: Int): Boolean = {
+  val a = pk(k)
+  val b = pk(k + 1)
+  if (a._1 == "kw" && a._2 == "case") true
+  else if (a._1 == "id" && b._1 == "op" && b._2 == "=>") true
+  else if (a._1 == "op" && a._2 == "(") {
+    val save = pos
+    pos = pos + k
+    val ok = lambdaAhead()
+    pos = save
+    ok
+  }
+  else false
+}
+
+def parseBlockLambda(): Any = {
+  val start = pos
+  expectOp("{")
+  skipNl()
+  if (isKw("case", 0)) {
+    pos = start
+    val cases = parseCases()
+    ("lambda", List(("$c", null)), ("match", ("id", "$c"), cases))
+  } else {
+    var params: List[Any] = List()
+    if (pk(0)._1 == "id" && isOp("=>", 1)) {
+      params = List((nextTok()._2, null))
+      pos = pos + 1
+    } else {
+      params = parseParams()
+      expectOp("=>")
+    }
+    val body = parseStmts(() => isOp("}", 0))
+    expectOp("}")
+    ("lambda", params, ("block", body, true))
+  }
+}
+
+def parsePrimary(): Any = {
+  val t = nextTok()
+  val k = t._1
+  val v = t._2
+  if (k == "num") ("num", v)
+  else if (k == "str") ("str", v)
+  else if (k == "istr") {
+    var parts: List[Any] = List()
+    v.foreach(part => {
+      if (part._1 == "lit") { parts = parts :+ part._2 }
+      else { parts = parts :+ parseSub(part._2) }
+    })
+    ("istr", parts)
+  }
+  else if (k == "id") ("id", v)
+  else if (k == "kw") {
+    if (v == "true") ("bool", true)
+    else if (v == "false") ("bool", false)
+    else if (v == "null") t1("null")
+    else if (v == "this") ("id", "this")
+    else if (v == "new") {
+      var name = expectId()
+      while (acceptOp(".")) { name = expectId() }
+      if (isOp("[", 0)) { skipBrackets() }
+      val args = if (isOp("(", 0)) parseArgs() else List()
+      ("call", ("id", name), args)
+    }
+    else if (v == "if" || v == "while" || v == "for" || v == "try" || v == "throw" || v == "return") { pos = pos - 1; parseExpr() }
+    else { pos = pos - 1; perr("unexpected token") }
+  }
+  else if (k == "op") {
+    if (v == "_") { phc = phc + 1; t1("ph") }
+    else if (v == "(") {
+      if (acceptOp(")")) { t1("unit") }
+      else {
+        val first = parseArg()
+        if (isOp(",", 0)) {
+          var items: List[Any] = List(first)
+          while (acceptOp(",")) { items = items :+ parseArg() }
+          expectOp(")")
+          ("tuple", items)
+        } else { expectOp(")"); first }
+      }
+    }
+    else if (v == "{") {
+      if (blockLambdaAheadAtOpen()) { pos = pos - 1; parseBlockLambda() }
+      else {
+        val stmts = parseStmts(() => isOp("}", 0))
+        expectOp("}")
+        ("block", stmts, true)
+      }
+    }
+    else { pos = pos - 1; perr("unexpected token") }
+  }
+  else { pos = pos - 1; perr("unexpected token") }
+}
+
+def parseSub(text: String): Any = {
+  val sT = T
+  val sPos = pos
+  val sPh = phc
+  T = tokenize(text)
+  pos = 0
+  phc = 0
+  skipNl()
+  val e = parseExpr()
+  T = sT
+  pos = sPos
+  phc = sPh
+  e
+}
+
+// we have consumed `{`
+def blockLambdaAheadAtOpen(): Boolean = {
+  var k = 0
+  while (pk(k)._1 == "nl") { k = k + 1 }
+  lambdaStartAt(k)
+}
+
+// ---------------------------------------------------------------- patterns
+def parsePattern(): Any = {
+  val p0 = parsePatCons()
+  if (isOp("|", 0)) {
+    var alts: List[Any] = List(p0)
+    while (acceptOp("|")) { alts = alts :+ parsePatCons() }
+    ("palt", alts)
+  }
+  else p0
+}
+
+def parsePatCons(): Any = {
+  val p0 = parsePatSimple()
+  if (acceptOp("::")) ("pcons", p0, parsePatCons()) else p0
+}
+
+def parsePatSimple(): Any = {
+  val t = nextTok()
+  val k = t._1
+  val v = t._2
+  if (k == "num") ("plit", v)
+  else if (k == "str") ("plit", v)
+  else if (k == "kw" && (v == "true" || v == "false")) ("plit", v == "true")
+  else if (k == "kw" && v == "null") ("plit", null)
+  else if (k == "op" && v == "-" && pk(0)._1 == "num") ("plit", Meta.neg(nextTok()._2))
+  else if (k == "op" && v == "_") {
+    if (acceptOp(":")) {
+      pos = pos + 1
+      if (isOp("[", 0)) { skipBrackets() }
+    }
+    t1("pwild")
+  }
+  else if (k == "op" && v == "(") {
+    var items: List[Any] = List(parsePattern())
+    while (acceptOp(",")) { items = items :+ parsePattern() }
+    expectOp(")")
+    if (items.length == 1) items.head else ("ptuple", items)
+  }
+  else if (k == "id") {
+    val name = v
+    if (isOp("(", 0)) {
+      pos = pos + 1
+      var subs: List[Any] = List()
+      var go = true
+      while (go && !isOp(")", 0)) {
+        subs = subs :+ parsePattern()
+        if (!acceptOp(",")) { go = false }
+      }
+      expectOp(")")
+      ("pctor", name, subs)
+    }
+    else if (isOp(":", 0) && !isOp("::", 0)) {
+      pos = pos + 1
+      var tname = pk(0)._2
+      pos = pos + 1
+      while (isOp(".", 0) && pk(1)._1 == "id") { pos = pos + 1; tname = nextTok()._2 }
+      if (isOp("[", 0)) { skipBrackets() }
+      ("ptype", name, tname)
+    }
+    else if (isOp("@", 0)) { pos = pos + 1; ("pbind", name, parsePatSimple()) }
+    else if (name.charAt(0).isUpper) ("pconst", name)
+    else ("pvar", name)
+  }
+  else { pos = pos - 1; perr("bad pattern") }
+}
+
+def parseSource(src: String): Any = {
+  T = tokenize(src)
+  pos = 0
+  phc = 0
+  parseProgram()
+}

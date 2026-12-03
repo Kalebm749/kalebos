@@ -187,7 +187,7 @@ def show(v):
         return 'None'
     if isinstance(v, KObj):
         ts = v.env.vars.get('toString')
-        if isinstance(ts, KFunc) and INTERP is not None:
+        if isinstance(ts, (KFunc, Builtin)) and INTERP is not None:
             return show(INTERP.call_value(ts, [], {}))
         if v.cls.is_object:
             return v.cls.name

@@ -1,0 +1,4 @@
+val a = 1
+def boom(x: Int) = { val y = x + 1; y / 0 }
+println("before")
+boom(1)

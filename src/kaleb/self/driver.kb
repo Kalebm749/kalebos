@@ -1,0 +1,20 @@
+// Entry points of the Kaleb-written Kaleb.
+//   kbRun(src)          lex, parse and evaluate `src` with this implementation (running on the host)
+//   bootstrap(src)      the fixed point: load this implementation's own source *as a Kaleb program*, evaluate it with this
+//                       implementation, and use that second copy to run `src` (Kaleb in Kaleb in Kaleb)
+
+def kbRun(src: String): Any = evalAst(parseSource(src))
+
+def bootstrap(src: String): Any = {
+  try { bootstrap0(src) } catch {
+    case e: RuntimeException => Meta.failFinal(Meta.excMsg(e))
+  }
+}
+
+def bootstrap0(src: String): Any = {
+  val genv = Meta.env(Meta.globals())
+  List("lex", "parse", "eval", "driver").foreach(name => { ev(parseSource(Meta.source(name)), genv) })
+  Meta.define(genv, "myLevel", myLevel + 1, true)
+  Meta.define(genv, "SRC", src, false)
+  ev(parseSource("kbRun(SRC)"), genv)
+}

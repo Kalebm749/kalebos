@@ -1,0 +1,394 @@
+// Kaleb, evaluated by Kaleb. Takes the tuple AST (from Meta.parse, or from parse.kb) and runs it.
+// Data (numbers, strings, lists, maps, tuples) are the host's own values, so the standard library is shared;
+// scoping, functions, closures, classes, objects, pattern matching, loops, exceptions and returns are all implemented here.
+
+// `return` unwinds with a tagged tuple, not a class: type patterns are by name, so a class would be caught by the copy of this
+// interpreter that is running this one (see bootstrap in driver.kb). The tag carries the level, so each copy only sees its own.
+def retSig(v: Any): Any = ("$return", myLevel, v)
+case class ClassInfo(name: String, params: List[Any], parent: Any, pargs: List[Any], traits: List[Any], body: List[Any], env: Any, isCase: Boolean)
+
+var infos: Map[Any, ClassInfo] = Map()
+var dispatch: Map[String, Any] = Map()
+var myLevel: Int = 1   // 1 = this copy runs directly on the host; bootstrap() raises it for each copy it runs inside this one
+
+def ev(n: Any, env: Any): Any = dispatch(n._1)(n, env)
+
+def fail(msg: String): Any = Meta.fail(msg)
+
+def cond(v: Any): Boolean = {
+  if (v == true) true
+  else if (v == false) false
+  else Meta.fail("expected Boolean, got " + Meta.show(v))
+}
+
+// ---------------------------------------------------------------- literals and simple forms
+def ev_nop(n: Any, env: Any): Any = null
+def ev_num(n: Any, env: Any): Any = n._2
+def ev_str(n: Any, env: Any): Any = n._2
+def ev_bool(n: Any, env: Any): Any = n._2
+def ev_null(n: Any, env: Any): Any = null
+def ev_unit(n: Any, env: Any): Any = null
+def ev_ph(n: Any, env: Any): Any = Meta.fail("misplaced _")
+def ev_hostcall(n: Any, env: Any): Any = null
+
+def ev_istr(n: Any, env: Any): Any = {
+  var out = ""
+  n._2.foreach(p => { out = out + (if (Meta.isType(p, "String")) p else Meta.show(ev(p, env))) })
+  out
+}
+
+def ev_tuple(n: Any, env: Any): Any = {
+  val vs = n._2.map(x => ev(x, env))
+  Meta.tuple(vs)
+}
+
+def ev_id(n: Any, env: Any): Any = Meta.get(env, n._2)
+
+def ev_import(n: Any, env: Any): Any = { if (n._2 != "") { Meta.importHook(n._2) }; null }
+
+def ev_block(n: Any, env: Any): Any = {
+  val scope = if (n._3) Meta.env(env) else env
+  var r: Any = null
+  n._2.foreach(s => {
+    try {
+      r = ev(s, scope)
+    } catch {
+      case x @ ("$return", lv, _) if lv == myLevel => throw x
+      case e: RuntimeException =>
+        // an error raised by a host primitive arrives prefixed with a line of this interpreter's own source; relabel it with the guest's line
+        val raw = Meta.excMsg(e)
+        val ln = Meta.lineOf(s)
+        if (Meta.excFinal(e) || Meta.excLvl(e) != myLevel - 1) { throw e }
+        else {
+          val msg = raw.replaceAll("^line [0-9]+: ", "")
+          if (ln >= 0) { throw Meta.excAt("line " + ln + ": " + msg, myLevel) } else { throw Meta.excAt(msg, myLevel) }
+        }
+    }
+  })
+  r
+}
+
+// ---------------------------------------------------------------- definitions
+def ev_val(n: Any, env: Any): Any = {
+  val pat = n._2
+  val v = ev(n._3, env)
+  if (pat._1 == "pvar") {
+    Meta.setLabel(v, pat._2)
+    Meta.define(env, pat._2, v, n._4)
+  } else {
+    val tmp = Meta.env(null)
+    if (!matchPat(pat, v, tmp)) { throw Meta.exc("MatchError", Meta.show(v)) }
+    Meta.varsOf(tmp).foreach(kv => { Meta.define(env, kv._1, kv._2, n._4) })
+  }
+  null
+}
+
+def bindParams(name: String, params: List[Any], args: List[Any], kwargs: Map[String, Any], env: Any): Unit = {
+  val a = if (params.length > 1 && args.length == 1 && Meta.isType(args(0), "Tuple") && Meta.tupleSize(args(0)) == params.length) Meta.tupleList(args(0)) else args
+  var i = 0
+  params.foreach(p => {
+    val pname = p._1
+    if (i < a.length) { Meta.define(env, pname, a(i), false) }
+    else if (kwargs.contains(pname)) { Meta.define(env, pname, kwargs(pname), false) }
+    else if (p._2 != null) { Meta.define(env, pname, ev(p._2, env), false) }
+    else { Meta.fail("missing argument " + pname + " in call to " + (if (name == null) "<lambda>" else name)) }
+    i = i + 1
+  })
+  if (a.length > params.length) { Meta.fail("too many arguments for " + (if (name == null) "<lambda>" else name)) }
+}
+
+def makeFn(name: Any, params: List[Any], body: Any, cenv: Any): Any = {
+  Meta.fn(name, (args: List[Any], kwargs: Map[String, Any]) => {
+    val env = Meta.env(cenv)
+    bindParams(name, params, args, kwargs, env)
+    try { ev(body, env) } catch { case ("$return", lv, v) if lv == myLevel => v }
+  })
+}
+
+def ev_def(n: Any, env: Any): Any = {
+  val name = n._2
+  if (n._3 == null) { Meta.define(env, name, Meta.nullary(name, () => ev(n._4, env)), false) }
+  else { Meta.define(env, name, makeFn(name, n._3, n._4, env), false) }
+  null
+}
+
+def ev_lambda(n: Any, env: Any): Any = makeFn(null, n._2, n._3, env)
+
+def ev_circuit(n: Any, env: Any): Any = Meta.hostEval(n, env)
+
+// ---------------------------------------------------------------- classes
+def lookupClass(name: Any, env: Any): Any = if (name == null) null else Meta.raw(env, name)
+
+def mkClass(name: String, params: List[Any], parent: Any, pargs: List[Any], traits: List[Any], body: List[Any], env: Any, isCase: Boolean, isObject: Boolean): Any = {
+  val parentCls = lookupClass(parent, env)
+  val traitCls = traits.map(t => Meta.raw(env, t))
+  val cls = Meta.newClass(name, params.map(p => p._1), parentCls, traitCls, isCase, isObject, env, (args: List[Any], kwargs: Map[String, Any]) => construct(cls0(name, env), args, kwargs))
+  infos = infos + (cls -> ClassInfo(name, params, parentCls, pargs, traitCls, body, env, isCase))
+  cls
+}
+def cls0(name: String, env: Any): Any = Meta.raw(env, name)
+
+def construct(cls: Any, args: List[Any], kwargs: Map[String, Any]): Any = {
+  val info = infos(cls)
+  val oenv = Meta.env(info.env)
+  val obj = Meta.newObject(cls, oenv)
+  initClass(cls, oenv, args, kwargs)
+  obj
+}
+
+def initClass(cls: Any, oenv: Any, args: List[Any], kwargs: Map[String, Any]): Unit = {
+  val info = infos(cls)
+  var i = 0
+  info.params.foreach(p => {
+    if (i < args.length) { Meta.define(oenv, p._1, args(i), true) }
+    else if (kwargs.contains(p._1)) { Meta.define(oenv, p._1, kwargs(p._1), true) }
+    else if (p._2 != null) { Meta.define(oenv, p._1, ev(p._2, oenv), true) }
+    else { Meta.fail("missing argument " + p._1 + " for " + info.name) }
+    i = i + 1
+  })
+  if (args.length > info.params.length) { Meta.fail("too many arguments for " + info.name) }
+  if (info.parent != null && infos.contains(info.parent)) { initClass(info.parent, oenv, info.pargs.map(a => ev(a, oenv)), Map()) }
+  info.traits.foreach(t => { if (infos.contains(t)) { initClass(t, oenv, List(), Map()) } })
+  info.body.foreach(s => { ev(s, oenv) })
+}
+
+def ev_class(n: Any, env: Any): Any = {
+  // ("class", name, params, parent, pargs, traits, body, isCase)
+  val cls = mkClass(n._2, n._3, n._4, n._5, n._6, n._7, env, n._8, false)
+  Meta.define(env, n._2, cls, false)
+  null
+}
+
+def ev_object(n: Any, env: Any): Any = {
+  // ("object", name, parent, pargs, traits, body, isCase)
+  val cls = mkClass(n._2, List(), n._3, n._4, n._5, n._6, env, n._7, true)
+  Meta.define(env, n._2, cls, false)
+  Meta.define(env, n._2, construct(cls, List(), Map()), false)
+  null
+}
+
+// ---------------------------------------------------------------- assignment, control flow
+def ev_assign(n: Any, env: Any): Any = {
+  val tgt = n._2
+  val v = ev(n._3, env)
+  if (tgt._1 == "id") { Meta.assign(env, tgt._2, v) }
+  else {
+    val obj = ev(tgt._2, env)
+    if (!Meta.isObject(obj)) { Meta.fail("cannot assign to member of " + Meta.show(obj)) }
+    Meta.assign(Meta.objEnv(obj), tgt._3, v)
+  }
+  null
+}
+
+def ev_if(n: Any, env: Any): Any = {
+  if (cond(ev(n._2, env))) ev(n._3, env)
+  else if (n._4 != null) ev(n._4, env)
+  else null
+}
+
+def ev_while(n: Any, env: Any): Any = {
+  while (cond(ev(n._2, env))) { ev(n._3, env) }
+  null
+}
+
+def forEach(items: List[Any], env: Any, f: Any => Unit): Unit = {
+  if (items.isEmpty) { f(env) }
+  else {
+    val it = items.head
+    val rest = items.tail
+    if (it._1 == "gen") {
+      Meta.iterate(ev(it._3, env)).foreach(v => {
+        val e2 = Meta.env(env)
+        if (matchPat(it._2, v, e2)) { forEach(rest, e2, f) }
+      })
+    } else if (it._1 == "guard") {
+      if (cond(ev(it._2, env))) { forEach(rest, env, f) }
+    } else {
+      val e2 = Meta.env(env)
+      matchPat(it._2, ev(it._3, env), e2)
+      forEach(rest, e2, f)
+    }
+  }
+}
+
+def ev_for(n: Any, env: Any): Any = {
+  var out: List[Any] = List()
+  val isYield = n._4
+  forEach(n._2, env, (e2: Any) => {
+    val r = ev(n._3, Meta.env(e2))
+    if (isYield) { out = out :+ r }
+  })
+  if (isYield) out else null
+}
+
+def ev_match(n: Any, env: Any): Any = {
+  val v = ev(n._2, env)
+  runCases(n._3, v, env)
+}
+
+def runCases(cases: List[Any], v: Any, env: Any): Any = {
+  var i = 0
+  var result: Any = null
+  var done = false
+  while (!done && i < cases.length) {
+    val c = cases(i)
+    val e2 = Meta.env(env)
+    if (matchPat(c._1, v, e2) && (c._2 == null || cond(ev(c._2, e2)))) { result = ev(c._3, e2); done = true }
+    i = i + 1
+  }
+  if (!done) { throw Meta.exc("MatchError", Meta.show(v)) }
+  result
+}
+
+def ev_throw(n: Any, env: Any): Any = { val v = ev(n._2, env); throw v }
+
+def ev_return(n: Any, env: Any): Any = {
+  val v = if (n._2 != null) ev(n._2, env) else null
+  throw retSig(v)
+}
+
+def ev_try(n: Any, env: Any): Any = {
+  val body = n._2
+  val cases = n._3
+  val fin = n._4
+  try {
+    try {
+      ev(body, env)
+    } catch {
+      case r @ ("$return", lv, _) if lv == myLevel => throw r
+      case exc: Any =>
+        if (cases != null) {
+          var i = 0
+          var found = false
+          var result: Any = null
+          while (!found && i < cases.length) {
+            val c = cases(i)
+            val e2 = Meta.env(env)
+            if (matchPat(c._1, exc, e2) && (c._2 == null || cond(ev(c._2, e2)))) { result = ev(c._3, e2); found = true }
+            i = i + 1
+          }
+          if (!found) { throw exc }
+          result
+        } else { throw exc }
+    }
+  } finally {
+    if (fin != null) { ev(fin, env) }
+  }
+}
+
+// ---------------------------------------------------------------- operators, members, calls
+def ev_un(n: Any, env: Any): Any = {
+  val v = ev(n._3, env)
+  val op = n._2
+  if (op == "!") !cond(v)
+  else if (Meta.isObject(v)) Meta.invoke(v, "unary_" + op, List(), Map())
+  else if (op == "-") Meta.neg(v)
+  else v
+}
+
+def ev_bin(n: Any, env: Any): Any = {
+  val op = n._2
+  if (op == "&&") { cond(ev(n._3, env)) && cond(ev(n._4, env)) }
+  else if (op == "||") { cond(ev(n._3, env)) || cond(ev(n._4, env)) }
+  else {
+    val a = ev(n._3, env)
+    val b = ev(n._4, env)
+    Meta.binop(op, a, b)
+  }
+}
+
+def ev_member(n: Any, env: Any): Any = Meta.member(ev(n._2, env), n._3)
+
+def ev_call(n: Any, env: Any): Any = {
+  val callee = n._2
+  var args: List[Any] = List()
+  var kwargs: Map[String, Any] = Map()
+  n._3.foreach(a => {
+    if (a._1 == "named") { kwargs = kwargs + (a._2 -> ev(a._3, env)) }
+    else { args = args :+ ev(a, env) }
+  })
+  if (callee._1 == "member") { Meta.invoke(ev(callee._2, env), callee._3, args, kwargs) }
+  else if (callee._1 == "id") { Meta.apply(Meta.raw(env, callee._2), args, kwargs) }
+  else { Meta.apply(ev(callee, env), args, kwargs) }
+}
+
+// ---------------------------------------------------------------- patterns
+def matchPat(p: Any, v: Any, env: Any): Boolean = {
+  val k = p._1
+  if (k == "pwild") true
+  else if (k == "pvar") { Meta.define(env, p._2, v, false); true }
+  else if (k == "plit") { Meta.eqConst(p._2, v) }
+  else if (k == "pconst") {
+    Meta.lookup(env, p._2) match {
+      case Some(c) => Meta.eqConst(c, v)
+      case None => false
+    }
+  }
+  else if (k == "pbind") { Meta.define(env, p._2, v, false); matchPat(p._3, v, env) }
+  else if (k == "ptuple") {
+    Meta.isType(v, "Tuple") && Meta.tupleSize(v) == p._2.length && matchAll(p._2, Meta.tupleList(v), env)
+  }
+  else if (k == "pcons") {
+    Meta.isType(v, "List") && v.length > 0 && matchPat(p._2, v.head, env) && matchPat(p._3, v.tail, env)
+  }
+  else if (k == "palt") { p._2.exists(sp => matchPat(sp, v, env)) }
+  else if (k == "ptype") {
+    if (!Meta.isType(v, p._3)) false
+    else { if (p._2 != "_") { Meta.define(env, p._2, v, false) }; true }
+  }
+  else if (k == "pctor") { matchCtor(p._2, p._3, v, env) }
+  else Meta.fail("bad pattern " + k)
+}
+
+def matchAll(ps: List[Any], vs: List[Any], env: Any): Boolean = {
+  var i = 0
+  var ok = true
+  while (ok && i < ps.length) { ok = matchPat(ps(i), vs(i), env); i = i + 1 }
+  ok
+}
+
+def matchCtor(name: String, subs: List[Any], v: Any, env: Any): Boolean = {
+  if (name == "List" || name == "Seq" || name == "Vector" || name == "Array") {
+    Meta.isType(v, "List") && v.length == subs.length && matchAll(subs, v, env)
+  }
+  else if (name == "Some") { Meta.kind(v) == "some" && subs.length == 1 && matchPat(subs(0), Meta.someValue(v), env) }
+  else {
+    Meta.lookup(env, name) match {
+      case None => false
+      case Some(cls) =>
+        if (Meta.kind(cls) == "class" && Meta.isObject(v) && Meta.isAncestor(Meta.classOf(v), Meta.className(cls))) {
+          val fs = Meta.fields(v)
+          subs.length == fs.length && matchAll(subs, fs, env)
+        }
+        else if (Meta.isObject(cls)) {
+          val r0 = Meta.invoke(cls, "unapply", List(v), Map())
+          if (Meta.kind(r0) == "none" || r0 == false) false
+          else {
+            val r = if (Meta.kind(r0) == "some") Meta.someValue(r0) else r0
+            val items = if (Meta.isType(r, "Tuple")) Meta.tupleList(r) else List(r)
+            items.length == subs.length && matchAll(subs, items, env)
+          }
+        }
+        else false
+    }
+  }
+}
+
+dispatch = Map(
+  "nop" -> ev_nop, "num" -> ev_num, "str" -> ev_str, "bool" -> ev_bool, "null" -> ev_null, "unit" -> ev_unit, "ph" -> ev_ph,
+  "hostcall" -> ev_hostcall, "istr" -> ev_istr, "tuple" -> ev_tuple, "id" -> ev_id, "import" -> ev_import, "block" -> ev_block,
+  "val" -> ev_val, "def" -> ev_def, "lambda" -> ev_lambda, "circuit" -> ev_circuit, "class" -> ev_class, "object" -> ev_object,
+  "assign" -> ev_assign, "if" -> ev_if, "while" -> ev_while, "for" -> ev_for, "match" -> ev_match, "throw" -> ev_throw,
+  "return" -> ev_return, "try" -> ev_try, "un" -> ev_un, "bin" -> ev_bin, "member" -> ev_member, "call" -> ev_call)
+
+// ---------------------------------------------------------------- entry points
+def evalAst(ast: Any): Any = {
+  val genv = Meta.env(Meta.globals())
+  try {
+    ev(ast, genv)
+  } catch {
+    case ("$return", lv, v) if lv == myLevel => v
+    case e: RuntimeException => Meta.failFinal(Meta.excMsg(e))
+    case e: Any => Meta.failFinal("Uncaught exception: " + Meta.show(e))
+  }
+}

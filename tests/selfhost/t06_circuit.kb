@@ -1,0 +1,18 @@
+circuit F {
+  val g = Switch()
+  Battery(5) --> g.sig
+  Button("sw") --> g.ctl
+  g --> Lamp("bulb")
+  at(2, Button("x"), 0)
+}
+F.at(3, "sw", 5)
+F.power(10)
+println(F.lit("bulb"))
+circuit T {
+  val x = In("x"); val y = In("y")
+  (x, y) --> And() --> Out("q")
+  at(0, x, 5); at(0, y, 5)
+}
+println(T.power(6).read("q") >= 2.5)
+val k = Battery(3)
+println(k)

@@ -1,0 +1,20 @@
+def fib(n: Int): Int = if (n < 2) n else fib(n - 1) + fib(n - 2)
+println(fib(15))
+def sum(n: Int, acc: Int): Int = if (n == 0) acc else sum(n - 1, acc + n)
+println(sum(300, 0))
+def greet(name: String, greeting: String = "Hello") = s"$greeting, $name"
+println(greet("Ann")); println(greet("Bob", "Hi")); println(greet(greeting = "Yo", name = "Cy"))
+def add(a: Int)(b: Int): Int = a + b
+println(add(1)(2)); val inc = (b: Int) => add(10)(b); println(inc(5))
+def counter() = { var c = 0; () => { c += 1; c } }
+val c1 = counter(); c1(); c1(); println(c1())
+def early(xs: List[Int]): Int = { for (x <- xs) { if (x > 2) return x }; -1 }
+println(early(List(1, 2, 3, 4))); println(early(List(1)))
+def twice(f: Int => Int)(x: Int) = f(f(x))
+println(twice(_ * 3)(2))
+def now = 42
+println(now + 1)
+val sq = (x: Int) => x * x
+println(List(1, 2, 3).map(sq))
+println(List((1, 2), (3, 4)).map { case (a, b) => a + b })
+println(List(1, 2, 3, 4).partition(_ % 2 == 0))
