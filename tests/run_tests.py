@@ -196,7 +196,8 @@ class OS(unittest.TestCase):
         self.assertIn('Nothing found', self.say('apps zzzzqqqq') or 'Nothing found')
 
     def test_install_disk_intent(self):
-        self.assertIn('Install', ' '.join(str(v) for v in self.s.submit('install kalebos')))
+        out = ' '.join(str(v) for v in self.s.submit('install kalebos'))
+        self.assertTrue('Install' in out or 'already installed' in out)   # live vs installed machine (CI runners are not live)
 
     def test_circuit_persists_and_undo(self):
         p = tempfile.mktemp()
