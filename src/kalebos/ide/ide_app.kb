@@ -1,0 +1,684 @@
+// KalebOS IDE, part 5: layout, input, rendering. The window is Win.open("IDE", ide); everything on screen is drawn from here.
+
+var cols: Int = 100
+var rows: Int = 36
+var lastVer: Int = -1
+var lastClick: Int = -1000
+var tickN: Int = 0
+var scrollOut: Int = 0
+var scrollProb: Int = 0
+
+val cmds: List[(String, String, String)] = List(
+  ("run", "Run this file", "F5"), ("test", "Run tests (*_test.kb or test(\"name\") blocks)", "F7"),
+  ("save", "Save", "Ctrl+S"), ("saveall", "Save all", "Ctrl+Shift+S"), ("new", "New file", "Ctrl+N"),
+  ("open", "Go to file", "Ctrl+P"), ("projects", "Switch or create a project", "Ctrl+Shift+O"),
+  ("find", "Find in this file", "Ctrl+F"), ("goto", "Go to line", "Ctrl+G"), ("outline", "Outline: definitions in this file", "Ctrl+O"),
+  ("def", "Go to definition", "F12"), ("refs", "Find all references", "Shift+F12"), ("rename", "Rename symbol everywhere in the project", "F2"),
+  ("complete", "Complete", "Ctrl+Space"), ("history", "History of this file (from the Stream)", "Ctrl+H"),
+  ("break", "Toggle a breakpoint on a circuit part", "F9"), ("cont", "Continue to the next breakpoint", "F8"),
+  ("stepf", "Circuit: step one tick forward", "F10"), ("stepb", "Circuit: step one tick back", "Shift+F10"),
+  ("panel", "Next bottom panel", "F6"), ("sidebar", "Show or hide the file list", "Ctrl+B"), ("closetab", "Close this tab", "Ctrl+W"),
+  ("renfile", "Rename this file", ""), ("delfile", "Delete this file", ""), ("jobs", "Show running handlers and schedules", ""),
+  ("clearout", "Clear the output", ""), ("help", "Keys and tips", "F1"), ("quit", "Close the IDE", "Ctrl+Q"))
+
+val panels: List[String] = List("problems", "output", "tests", "circuit", "diff", "jobs")
+
+// ---------------------------------------------------------------- layout
+def sideW(): Int = if (side) 26 else 0
+def panelH(): Int = if (!panelOn) 0 else if (panel == "circuit") 17 else 10
+def edTop(): Int = 1
+def edRows(): Int = Math.max(3, rows - 2 - panelH())
+def textX(): Int = sideW() + 5
+def textCols(): Int = Math.max(10, cols - textX())
+def panelTop(): Int = rows - 1 - panelH()
+
+def g(ev: Map[String, Any], k: String, d: Any): Any = if (ev.contains(k)) ev(k) else d
+
+// ---------------------------------------------------------------- overlays
+def openOv(kind: String, tag: String, text: String): Unit = { ov = kind; ovTag = tag; ovText = text; ovSel = 0; ovCompute() }
+def closeOv(): Unit = { ov = ""; ovText = ""; ovItems = List(); focus = if (focus == "side") "side" else "ed" }
+
+def ovCompute(): Unit = {
+  val q = ovText.toLowerCase
+  if (ov == "projects") {
+    ovItems = listProjects().filter(p => p.toLowerCase.contains(q)).map(p => (p, if (p == PName) "open" else "project", p)) ++ (if (ovText.trim != "") List(("+ create \"" + ovText.trim + "\"", "new project", "+" + ovText.trim)) else List(("+ type a name to create a project", "", "")))
+  } else if (ov == "open") {
+    ovItems = files.filter(f => f.toLowerCase.contains(q)).map(f => (f, if (bufs.contains(f) && edDirty(bufs(f))) "unsaved" else "", f))
+  } else if (ov == "palette") {
+    ovItems = cmds.filter(c => c._2.toLowerCase.contains(q) || c._1.contains(q)).map(c => (c._2, c._3, c._1))
+  } else if (ov == "symbols") {
+    ovItems = syms.filter(s => s.file == cur && s.name.toLowerCase.contains(q)).map(s => (s.name, s.kind + "  line " + (s.line + 1), "" + s.line))
+  } else if (ov == "complete") {
+    // recomputed by the editor as you type; the list stays as given
+    ovItems = ovItems
+  } else if (ov == "history") {
+    ovItems = histItems.map(h => (h._2.take(8), Time.ago(h._3), h._2))
+  }
+  ovSel = clamp(ovSel, 0, Math.max(0, ovItems.length - 1))
+}
+
+def startRefs(): Unit = {
+  if (hasBuf()) {
+    val e = cb()
+    val (a, b) = wordAt(edLine(e), e.col)
+    val w = edLine(e).slice(a, b)
+    if (w == "") { say("put the cursor on a name first") }
+    else {
+      val rs = refsOf(allTexts(), w)
+      ovItems = rs.map(r => (r._1 + ":" + (r._2 + 1) + "  " + r._4.trim, "", r._1 + "|" + r._2 + "|" + r._3))
+      ov = "refs"; ovTag = w; ovText = ""; ovSel = 0
+      if (rs.isEmpty) { closeOv(); say("no references to " + w) }
+    }
+  }
+}
+
+def goDef(): Unit = {
+  if (hasBuf()) {
+    val e = cb()
+    val (a, b) = wordAt(edLine(e), e.col)
+    val w = edLine(e).slice(a, b)
+    val ds = defsOf(syms, w)
+    if (ds.isEmpty) { say("no definition of \"" + w + "\" found in this project") }
+    else if (ds.length == 1) { jumpTo(ds.head.file, ds.head.line, ds.head.col) }
+    else {
+      ovItems = ds.map(d => (d.file + ":" + (d.line + 1) + "  " + d.kind, "", d.file + "|" + d.line + "|" + d.col))
+      ov = "refs"; ovTag = w; ovText = ""; ovSel = 0
+    }
+  }
+}
+
+def jumpTo(file: String, line: Int, col: Int): Unit = {
+  openFile(file)
+  val e = cb()
+  setCb(edReveal(edMoveTo(e, clamp(line, 0, e.lines.length - 1), col, false), edRows(), textCols()))
+}
+
+def startComplete(): Unit = {
+  if (hasBuf()) {
+    val e = cb()
+    val (start, items) = completions(edLine(e), e.col, syms)
+    if (items.isEmpty) { closeOv() }
+    else { ovItems = items.map(i => (i._1, i._2, i._1)); ov = "complete"; ovTag = "" + start; ovSel = 0; ovText = "" }
+  }
+}
+
+def acceptComplete(): Unit = {
+  if (ovSel < ovItems.length) {
+    val e = cb()
+    val start = ovTag.toInt
+    val word = ovItems(ovSel)._3
+    val line = edLine(e)
+    val e1 = e.copy(ar = e.row, ac = start)
+    setCb(edReveal(edInsert(e1, word, "complete"), edRows(), textCols()))
+  }
+  closeOv()
+}
+
+def runCommand(id: String): Unit = {
+  if (id == "run") { runCurrent() }
+  else if (id == "test") { runTests() }
+  else if (id == "save") { if (hasBuf()) { saveBuf(cur); say("saved " + cur) } }
+  else if (id == "saveall") { saveAll(); say("saved everything") }
+  else if (id == "new") { openOv("prompt", "newfile", "") }
+  else if (id == "open") { openOv("open", "", "") }
+  else if (id == "projects") { openOv("projects", "", "") }
+  else if (id == "find") { openOv("find", "", findText) }
+  else if (id == "goto") { openOv("goto", "", "") }
+  else if (id == "outline") { openOv("symbols", "", "") }
+  else if (id == "def") { goDef() }
+  else if (id == "refs") { startRefs() }
+  else if (id == "rename") {
+    if (hasBuf()) { val e = cb(); val (a, b) = wordAt(edLine(e), e.col); val w = edLine(e).slice(a, b); if (w == "") { say("put the cursor on a name first") } else { openOv("prompt", "rename:" + w, w) } }
+  }
+  else if (id == "complete") { startComplete() }
+  else if (id == "history") { if (hasBuf()) { loadHistory(); if (histItems.isEmpty) { say("no saved versions of " + cur + " yet (Ctrl+S makes one)") } else { openOv("history", "", "") } } }
+  else if (id == "break") { openOv("prompt", "break", "") }
+  else if (id == "cont") { panel = "circuit"; panelOn = true; dgContinue() }
+  else if (id == "stepf") { panel = "circuit"; panelOn = true; dgStep(1) }
+  else if (id == "stepb") { panel = "circuit"; panelOn = true; dgStep(-1) }
+  else if (id == "panel") { panel = panels((panels.indexOf(panel) + 1) % panels.length); panelOn = true; if (panel == "jobs") { loadJobs() } }
+  else if (id == "sidebar") { side = !side }
+  else if (id == "closetab") { if (hasBuf()) { if (edDirty(cb())) { openOv("confirm", "closetab", "") } else { closeTab(cur) } } }
+  else if (id == "renfile") { if (hasBuf()) { openOv("prompt", "renfile", cur) } }
+  else if (id == "delfile") { if (hasBuf()) { openOv("confirm", "delfile", "") } }
+  else if (id == "jobs") { panel = "jobs"; panelOn = true; loadJobs() }
+  else if (id == "clearout") { outLines = List() }
+  else if (id == "help") { ov = "help"; ovText = "" }
+  else if (id == "quit") { saveAll(); closing = true }
+}
+
+var closing: Boolean = false
+var jobLines: List[String] = List()
+def loadJobs(): Unit = {
+  val j = Kaleb.jobs
+  jobLines = if (j.isEmpty) List("nothing scheduled: `on`, `every`, `daily` and `after` blocks appear here once a program that uses them has run") else j.map(x => x.toString)
+}
+
+// accept the text typed into an overlay
+def ovEnter(): Unit = {
+  val kind = ov
+  if (kind == "projects") { if (ovSel < ovItems.length && ovItems(ovSel)._3 != "") { val k = ovItems(ovSel)._3; closeOv(); openProject(if (k.startsWith("+")) k.drop(1) else k) } }
+  else if (kind == "open") { if (ovSel < ovItems.length) { val k = ovItems(ovSel)._3; closeOv(); openFile(k) } }
+  else if (kind == "palette") { if (ovSel < ovItems.length) { val k = ovItems(ovSel)._3; closeOv(); runCommand(k) } }
+  else if (kind == "symbols") { if (ovSel < ovItems.length) { val l = ovItems(ovSel)._3.toInt; closeOv(); jumpTo(cur, l, 0) } }
+  else if (kind == "refs") {
+    if (ovSel < ovItems.length) { val p = ovItems(ovSel)._3.split("\\|"); closeOv(); jumpTo(p(0), p(1).toInt, p(2).toInt) }
+  }
+  else if (kind == "complete") { acceptComplete() }
+  else if (kind == "history") { if (ovSel < ovItems.length) { val i = ovSel; closeOv(); showDiff(i) } }
+  else if (kind == "find") { findNext(1) }
+  else if (kind == "goto") {
+    val n = ovText.trim
+    closeOv()
+    if (n.matches("[0-9]+")) { setCb(edReveal(edGoto(cb(), n.toInt), edRows(), textCols())) }
+  }
+  else if (kind == "prompt") {
+    val v = ovText.trim
+    val tag = ovTag
+    closeOv()
+    if (tag == "newfile") { newFile(v) }
+    else if (tag == "renfile") { if (v != "" && v != cur) { renameFile(cur, v) } }
+    else if (tag == "break") { dgToggleBreak(v) }
+    else if (tag.startsWith("rename:")) { doRename(tag.drop(7), v) }
+  }
+  else if (kind == "confirm") {
+    val tag = ovTag
+    closeOv()
+    if (tag == "delfile") { deleteFile(cur) }
+    else if (tag == "closetab") { closeTab(cur) }
+  }
+  else if (kind == "help") { closeOv() }
+}
+
+def doRename(old: String, nw: String): Unit = {
+  if (!validName(nw)) { say("\"" + nw + "\" is not a valid name") }
+  else if (nw == old) { say("same name") }
+  else {
+    var n = 0
+    files.foreach(f => {
+      val t0 = if (bufs.contains(f)) edText(bufs(f)) else Files.read(abs(f))
+      val t1 = renameIn(t0, old, nw)
+      if (t1 != t0) {
+        n = n + 1
+        if (bufs.contains(f)) { val e = edPush(bufs(f), "rename"); bufs = bufs + (f -> e.copy(lines = t1.split("\n").toList, ver = e.ver + 1)); saveBuf(f) }
+        else { Files.write(abs(f), t1) }
+      }
+    })
+    syms = indexAll(allTexts())
+    Stream.publish("ide", "renamed", PName + ": " + old + " -> " + nw + " in " + n + " file(s)")
+    say("renamed " + old + " to " + nw + " in " + n + " file(s), saved")
+  }
+}
+
+// ---------------------------------------------------------------- find
+def findNext(dir: Int): Unit = {
+  if (hasBuf() && ov == "find" || findText != "") {
+    if (ov == "find") { findText = ovText }
+    if (findText != "" && hasBuf()) {
+      val e = cb()
+      val ms = Text.findAll(Text.escape(findText), edText(e))
+      if (ms.isEmpty) { say("\"" + findText + "\" is not in this file") }
+      else {
+        val before = e.lines.take(e.row).map(l => l.length + 1).sum + e.col
+        val after = ms.filter(m => m("start") >= before + (if (dir > 0 && hasSel(e)) 0 else (if (dir > 0) 1 else 0)))
+        val pick = if (dir > 0) (if (after.nonEmpty) after.head else ms.head) else (val_back(ms, before))
+        val pos = offsetToRC(e, pick("start"))
+        val e2 = e.copy(ar = pos._1, ac = pos._2, row = pos._1, col = pos._2 + findText.length)
+        setCb(edReveal(e2, edRows(), textCols()))
+      }
+    }
+  }
+}
+def val_back(ms: List[Map[String, Any]], before: Int): Map[String, Any] = {
+  val b = ms.filter(m => m("start") < before - 1)
+  if (b.nonEmpty) b.last else ms.last
+}
+def offsetToRC(e: Ed, off: Int): (Int, Int) = {
+  var r = 0
+  var o = off
+  while (r < e.lines.length - 1 && o > e.lines(r).length) { o = o - e.lines(r).length - 1; r = r + 1 }
+  (r, o)
+}
+
+// ---------------------------------------------------------------- input
+def mod(ev: Map[String, Any], k: String): Boolean = g(ev, k, false) == true
+
+def onKey(ev: Map[String, Any]): Unit = {
+  val key = ev("key").toString
+  val ctrl = mod(ev, "ctrl")
+  val shift = mod(ev, "shift")
+  val alt = mod(ev, "alt")
+  val k = key.toLowerCase
+  val ch = g(ev, "text", "").toString
+  if (ov != "") { ovKey(key, ctrl, ch) }
+  else if (ctrl && k == "s") { if (shift) { runCommand("saveall") } else { runCommand("save") } }
+  else if (ctrl && k == "p") { runCommand("open") }
+  else if (ctrl && k == "o") { if (shift) { runCommand("projects") } else { runCommand("outline") } }
+  else if (ctrl && k == "k") { openOv("palette", "", "") }
+  else if (ctrl && k == "f") { runCommand("find") }
+  else if (ctrl && k == "g") { runCommand("goto") }
+  else if (ctrl && k == "n") { runCommand("new") }
+  else if (ctrl && k == "b") { runCommand("sidebar") }
+  else if (ctrl && k == "w") { runCommand("closetab") }
+  else if (ctrl && k == "q") { runCommand("quit") }
+  else if (ctrl && k == "h") { runCommand("history") }
+  else if (ctrl && key == "space") { runCommand("complete") }
+  else if (ctrl && k == "tab") { nextTab(1) }
+  else if (key == "F1") { runCommand("help") }
+  else if (key == "F2") { runCommand("rename") }
+  else if (key == "F5") { runCommand("run") }
+  else if (key == "F6") { runCommand("panel") }
+  else if (key == "F7") { runCommand("test") }
+  else if (key == "F8") { runCommand("cont") }
+  else if (key == "F9") { runCommand("break") }
+  else if (key == "F10") { if (shift) { runCommand("stepb") } else { runCommand("stepf") } }
+  else if (key == "F12") { if (shift) { runCommand("refs") } else { runCommand("def") } }
+  else if (key == "Escape") { if (focus == "side") { focus = "ed" } else if (panelOn) { panelOn = false } else if (hasBuf()) { setCb(cb().copy(ar = -1, ac = -1)) } }
+  else if (key == "F3") { findNext(if (shift) -1 else 1) }
+  else if (focus == "side") { sideKey(key) }
+  else if (hasBuf()) { edKey(key, ctrl, shift, alt, ch) }
+}
+
+def sideKey(key: String): Unit = {
+  if (key == "Down") { sideSel = Math.min(files.length - 1, sideSel + 1) }
+  else if (key == "Up") { sideSel = Math.max(0, sideSel - 1) }
+  else if (key == "Return" && sideSel < files.length) { openFile(files(sideSel)) }
+  else if (key == "Tab" || key == "Right") { focus = "ed" }
+  sideTop = if (sideSel < sideTop) sideSel else if (sideSel >= sideTop + edRows() - 2) sideSel - edRows() + 3 else sideTop
+}
+
+def edKey(key: String, ctrl: Boolean, shift: Boolean, alt: Boolean, ch: String): Unit = {
+  var e = cb()
+  val k = key.toLowerCase
+  if (ctrl && k == "z") { e = if (shift) edRedo(e) else edUndo(e) }
+  else if (ctrl && k == "y") { e = edRedo(e) }
+  else if (ctrl && k == "a") { e = edSelectAll(e) }
+  else if (ctrl && k == "c") { if (hasSel(e)) { Win.setClipboard(selText(e)) } else { Win.setClipboard(edLine(e) + "\n") } }
+  else if (ctrl && k == "x") {
+    if (hasSel(e)) { Win.setClipboard(selText(e)); e = edDeleteSel(edPush(e, "cut")) }
+    else { Win.setClipboard(edLine(e) + "\n"); e = edDeleteSel(edPush(e.copy(ar = e.row, ac = 0, col = edLine(e).length), "cut")) }
+  }
+  else if (ctrl && k == "v") { val c = Win.clipboard; if (c != "") { e = edInsert(e, c, "paste") } }
+  else if (ctrl && k == "d") { e = edDup(e) }
+  else if (ctrl && (key == "slash" || key == "/")) { e = edToggleComment(e) }
+  else if (ctrl && k == "left") { e = edWordLeft(e, shift) }
+  else if (ctrl && k == "right") { e = edWordRight(e, shift) }
+  else if (ctrl && k == "home") { e = edMoveTo(e, 0, 0, shift) }
+  else if (ctrl && k == "end") { e = edMoveTo(e, e.lines.length - 1, e.lines.last.length, shift) }
+  else if (alt && k == "up") { e = edMoveLine(e, -1) }
+  else if (alt && k == "down") { e = edMoveLine(e, 1) }
+  else if (key == "Left") { e = edLeft(e, shift) }
+  else if (key == "Right") { e = edRight(e, shift) }
+  else if (key == "Up") { e = edMoveTo(e, e.row - 1, e.col, shift) }
+  else if (key == "Down") { e = edMoveTo(e, e.row + 1, e.col, shift) }
+  else if (key == "Home") { e = edHome(e, shift) }
+  else if (key == "End") { e = edMoveTo(e, e.row, edLine(e).length, shift) }
+  else if (key == "Prior") { e = edMoveTo(e, e.row - edRows(), e.col, shift) }
+  else if (key == "Next") { e = edMoveTo(e, e.row + edRows(), e.col, shift) }
+  else if (key == "Return") { e = edNewline(e) }
+  else if (key == "BackSpace") { e = edBackspace(e) }
+  else if (key == "Delete") { e = edDelete(e) }
+  else if (key == "Tab") { e = edIndent(e, false) }
+  else if (key == "ISO_Left_Tab") { e = edIndent(e, true) }
+  else if (key == "space" && !ctrl && ch == "") { e = edType(e, " ") }
+  else if (ch != "" && !ctrl && !alt) { e = edType(e, ch) }
+  setCb(edReveal(e, edRows(), textCols()))
+  // as you type a word after a dot, offer members
+  if (ch == "." && !ctrl) { startComplete() }
+}
+
+def ovKey(key: String, ctrl: Boolean, ch: String): Unit = {
+  if (key == "Escape") { closeOv() }
+  else if (key == "Return") { ovEnter() }
+  else if (key == "Down") { ovSel = Math.min(Math.max(0, ovItems.length - 1), ovSel + 1) }
+  else if (key == "Up") { ovSel = Math.max(0, ovSel - 1) }
+  else if (ov == "help" || ov == "confirm") {
+    if (ov == "confirm" && (ch == "y" || ch == "Y")) { ovEnter() } else if (ov == "confirm" && (ch == "n" || ch == "N")) { closeOv() } else if (ov == "help") { closeOv() }
+  }
+  else if (ov == "complete") {
+    if (key == "Tab") { acceptComplete() }
+    else if (key == "BackSpace" || ch != "") {
+      // keep typing in the editor, then refresh the list
+      closeOv()
+      edKey(key, false, false, false, ch)
+      startComplete()
+    } else if (key == "Left" || key == "Right") { closeOv() }
+  }
+  else if (key == "BackSpace") { ovText = if (ovText.isEmpty) "" else ovText.take(ovText.length - 1); ovCompute() }
+  else if (key == "F3" && ov == "find") { findNext(1) }
+  else if (ch != "" && !ctrl) { ovText = ovText + ch; ovCompute(); if (ov == "find") { findText = ovText } }
+  else if (key == "space") { ovText = ovText + " "; ovCompute() }
+}
+
+// ---------------------------------------------------------------- mouse
+def tabLayout(): List[(String, Int, Int)] = {
+  var x = sideW()
+  order.map(r => { val label = " " + Files.name(r) + (if (bufs.contains(r) && edDirty(bufs(r))) " *" else "") + "  x "; val s = x; x = x + label.length + 1; (r, s, label.length) })
+}
+
+def onClick(ev: Map[String, Any], kind: String): Unit = {
+  val c = ev("col").toInt
+  val r = ev("row").toInt
+  if (ov != "") {
+    // a click on a list row accepts it; a click outside closes
+    val ob = ovBox()
+    if (c < ob._1 || c >= ob._1 + ob._3 || r < ob._2 || r >= ob._2 + ob._4) { closeOv() }
+    else if (kind == "click" && r >= ob._2 + 2 && ov != "help") {
+      val i = r - ob._2 - 2 + ovScrollTop()
+      if (i >= 0 && i < ovItems.length) { ovSel = i; ovEnter() }
+    }
+  }
+  else if (r == 0) {
+    tabLayout().foreach(t => { if (c >= t._2 && c < t._2 + t._3) { if (c >= t._2 + t._3 - 3) { cur = t._1; runCommand("closetab") } else { cur = t._1; diagVer = -1 } } })
+  }
+  else if (c < sideW() && r >= 2 && r < rows - 1) {
+    val i = sideTop + r - 2
+    if (i < files.length) { sideSel = i; focus = "side"; openFile(files(i)); focus = "side" }
+    else { focus = "side" }
+  }
+  else if (panelOn && r >= panelTop() && r < rows - 1) { panelClick(c, r) }
+  else if (hasBuf() && r >= edTop() && r < edTop() + edRows() && c >= textX()) {
+    focus = "ed"
+    val e = cb()
+    val row = clamp(e.top + r - edTop(), 0, e.lines.length - 1)
+    val col = clamp(c - textX() + e.left, 0, e.lines(row).length)
+    if (kind == "click") {
+      val dbl = tickN - lastClick < 2 && e.row == row
+      lastClick = tickN
+      if (dbl) { val (a, b) = wordAt(e.lines(row), col); setCb(e.copy(ar = row, ac = a, row = row, col = b)) }
+      else { dragging = true; setCb(edMoveTo(e, row, col, mod(ev, "shift"))) }
+    } else if (kind == "drag" && dragging) { setCb(edReveal(edMoveTo(if (e.ar < 0) e.copy(ar = e.row, ac = e.col) else e, row, col, true), edRows(), textCols())) }
+  }
+}
+
+def panelClick(c: Int, r: Int): Unit = {
+  val top = panelTop()
+  if (r == top) {
+    var x = 1
+    panels.foreach(p => { val w = p.length + 3; if (c >= x && c < x + w) { panel = p; if (p == "jobs") { loadJobs() } }; x = x + w })
+  } else if (panel == "problems") {
+    val i = r - top - 1 + scrollProb
+    if (i >= 0 && i < diags.length) { val d = diags(i); if (hasBuf()) { setCb(edReveal(edMoveTo(cb(), clamp(d._1 - 1, 0, cb().lines.length - 1), 0, false), edRows(), textCols())); focus = "ed" } }
+  } else if (panel == "circuit") {
+    val splitCol = (cols * 2) / 3
+    if (c >= splitCol) {
+      val i = r - top - 2
+      val ns = dgNodes()
+      if (i >= 0 && i < ns.length) { dgToggleBreak(ns(i)("name")) }
+    }
+  } else if (panel == "diff") {
+    // clicking a diff line is informational only
+    say("Ctrl+H lists versions; Enter on one shows its diff; use the palette to restore")
+  }
+}
+
+def onScroll(ev: Map[String, Any]): Unit = {
+  val dy = ev("dy").toInt
+  if (ov == "") {
+    val y = lastMouseRow
+    if (panelOn && y >= panelTop()) { if (panel == "output") { scrollOut = clamp(scrollOut + dy, 0, Math.max(0, outLines.length - 3)) } else { scrollProb = clamp(scrollProb + dy, 0, Math.max(0, diags.length - 1)) } }
+    else if (hasBuf()) { val e = cb(); setCb(e.copy(top = clamp(e.top + dy, 0, Math.max(0, e.lines.length - 1)))) }
+  }
+}
+var lastMouseRow: Int = 0
+
+// ---------------------------------------------------------------- the one entry point
+def ide(ev: Map[String, Any]): Any = {
+  cols = ev("cols").toInt
+  rows = ev("rows").toInt
+  val t = ev("type").toString
+  if (!started) { started = true; hlInit(); val last = if (Files.exists(Files.data + "/ide/last")) Files.read(Files.data + "/ide/last").trim else "demo"; openProject(if (last == "") "demo" else last) }
+  if (t == "key") { onKey(ev) }
+  else if (t == "click" || t == "drag") { lastMouseRow = ev("row").toInt; onClick(ev, t) }
+  else if (t == "dclick") { lastMouseRow = ev("row").toInt; lastClick = tickN; onClick(ev, "click"); lastClick = tickN }
+  else if (t == "release") { dragging = false }
+  else if (t == "scroll") { onScroll(ev) }
+  else if (t == "tick") {
+    tickN = tickN + 1
+    if (msgLeft > 0) { msgLeft = msgLeft - 1; if (msgLeft == 0) { msg = "" } }
+    if (hasBuf()) { val v = cb().ver; if (v == lastVer && (diagVer != v || diagFor != cur)) { refreshDiags() }; lastVer = v }
+  }
+  if (closing) Map("close" -> true, "scene" -> List())
+  else Map("scene" -> render(), "tick" -> 500, "title" -> ("KalebOS IDE: " + PName))
+}
+
+// ---------------------------------------------------------------- rendering
+def ovBox(): (Int, Int, Int, Int) = {
+  val w = if (ov == "help") 64 else Math.min(cols - 4, 70)
+  val n = if (ov == "help") 26 else if (ov == "find" || ov == "goto" || ov == "prompt" || ov == "confirm") 3 else Math.min(12, Math.max(1, ovItems.length)) + 2
+  val x = if (ov == "complete" && hasBuf()) clamp(textX() + ovTag.toInt - cb().left, 0, cols - w) else (cols - w) / 2
+  val y = if (ov == "complete" && hasBuf()) Math.min(rows - n - 2, edTop() + cb().row - cb().top + 1) else 2
+  (x, y, if (ov == "complete") Math.min(w, 36) else w, n + (if (ov == "find" || ov == "goto" || ov == "prompt" || ov == "confirm" || ov == "help" || ov == "complete") 0 else 0))
+}
+def ovScrollTop(): Int = if (ovSel >= 12) ovSel - 11 else 0
+
+def render(): List[Map[String, Any]] = {
+  var s: List[Map[String, Any]] = List(rect(0, 0, cols, rows, "bg"))
+  s = s ++ renderTabs()
+  if (side) { s = s ++ renderSide() }
+  if (hasBuf()) { s = s ++ renderEditor() } else { s = s :+ txt(textX() + 2, 4, "No file open. Ctrl+P opens one, Ctrl+N makes a new one, Ctrl+K lists every command.", "dim") }
+  if (panelOn) { s = s ++ renderPanel() }
+  s = s ++ renderStatus()
+  if (ov != "") { s = s ++ renderOv() }
+  s
+}
+
+def renderTabs(): List[Map[String, Any]] = {
+  var o: List[Map[String, Any]] = List(rect(0, 0, cols, 1, "panel2"))
+  o = o :+ txtB(1, 0, "KalebOS IDE", "accent")
+  val tl = tabLayout()
+  tl.foreach(t => {
+    val on = t._1 == cur
+    val label = " " + Files.name(t._1) + (if (bufs.contains(t._1) && edDirty(bufs(t._1))) " *" else "") + "  x "
+    if (t._2 + t._3 < cols) {
+      o = o :+ rect(t._2, 0, t._3, 1, if (on) "sel" else "panel")
+      o = o :+ (if (on) txtB(t._2, 0, label, "fg") else txt(t._2, 0, label, "dim"))
+    }
+  })
+  if (sideW() > 0 && tl.isEmpty) { o = o :+ txt(sideW() + 1, 0, PName, "dim") }
+  o
+}
+
+def renderSide(): List[Map[String, Any]] = {
+  var o: List[Map[String, Any]] = List(rect(0, 1, sideW(), rows - 2, "panel"), rect(sideW() - 1, 1, 0.12, rows - 2, "rim"))
+  o = o :+ txtB(1, 1, clip(PName.toUpperCase, sideW() - 2), "accent2")
+  var i = sideTop
+  var r = 2
+  while (i < files.length && r < rows - 1) {
+    val f = files(i)
+    val on = f == cur
+    if (i == sideSel && focus == "side") { o = o :+ rect(0, r, sideW() - 1, 1, "hot") }
+    else if (on) { o = o :+ rect(0, r, sideW() - 1, 1, "sel") }
+    val bad = diagFor == f && diags.exists(d => d._2 == "error")
+    val mark = if (bufs.contains(f) && edDirty(bufs(f))) "*" else " "
+    o = o :+ txt(1, r, clip(f, sideW() - 5), if (bad) "bad" else if (f.endsWith("_test.kb")) "good" else if (on) "fg" else "dim")
+    o = o :+ txt(sideW() - 3, r, mark, "warn")
+    i = i + 1
+    r = r + 1
+  }
+  o
+}
+
+def renderEditor(): List[Map[String, Any]] = {
+  val e = cb()
+  val tx = textX()
+  val tc = textCols()
+  val n = edRows()
+  var o: List[Map[String, Any]] = List(rect(sideW(), edTop(), cols - sideW(), n, "bg"), rect(sideW(), edTop(), 5, n, "panel2"))
+  val bm = edMatch(e)
+  val sel = if (hasSel(e)) selRange(e) else ((-1, -1), (-1, -1))
+  var i = 0
+  while (i < n && e.top + i < e.lines.length) {
+    val ln = e.top + i
+    val line = e.lines(ln)
+    val y = edTop() + i
+    if (ln == e.row) { o = o :+ rect(tx, y, tc, 1, "line") }
+    // diagnostics
+    val ds = if (diagFor == cur) diags.filter(d => d._1 - 1 == ln) else List()
+    if (ds.nonEmpty) {
+      val bad = ds.exists(d => d._2 == "error")
+      o = o :+ rect(tx, y + 0.86, Math.max(2, Math.min(tc, line.length - e.left)), 0.14, if (bad) "bad" else "warn")
+      o = o :+ txt(sideW(), y, "●", if (bad) "bad" else "warn")
+    }
+    // selection
+    if (hasSel(e) && ln >= sel._1._1 && ln <= sel._2._1) {
+      val a = if (ln == sel._1._1) sel._1._2 else 0
+      val b = if (ln == sel._2._1) sel._2._2 else line.length + 1
+      val x0 = Math.max(a - e.left, 0)
+      val x1 = Math.min(b - e.left, tc)
+      if (x1 > x0) { o = o :+ rect(tx + x0, y, x1 - x0, 1, "hot") }
+    }
+    // find matches
+    if (findText != "" && line.contains(findText)) {
+      Text.findAll(Text.escape(findText), line).foreach(m => {
+        val x0 = m("start") - e.left
+        if (x0 + findText.length > 0 && x0 < tc) { o = o :+ rect(tx + Math.max(0, x0), y, Math.min(findText.length, tc - Math.max(0, x0)), 1, "sel") }
+      })
+    }
+    // bracket match
+    if (bm._1 == ln && bm._2 - e.left >= 0 && bm._2 - e.left < tc) { o = o :+ rect(tx + bm._2 - e.left, y, 1, 1, "sel") }
+    if (e.row == ln && bm._1 >= 0) {
+      val at = if (e.col < line.length && "(){}[]".contains(line.charAt(e.col))) e.col else e.col - 1
+      if (at - e.left >= 0 && at - e.left < tc) { o = o :+ rect(tx + at - e.left, y, 1, 1, "sel") }
+    }
+    // text, highlighted
+    var x = 0
+    hlLine(line).foreach(seg => {
+      val s0 = x
+      val s1 = x + seg._1.length
+      if (s1 > e.left && s0 < e.left + tc && seg._1.trim != "") {
+        val a = Math.max(s0, e.left)
+        val b = Math.min(s1, e.left + tc)
+        o = o :+ txt(tx + a - e.left, y, seg._1.slice(a - s0, b - s0), seg._2)
+      }
+      x = s1
+    })
+    o = o :+ txt(sideW(), y, padL("" + (ln + 1), 4), if (ln == e.row) "fg" else "dim")
+    i = i + 1
+  }
+  // caret
+  val cx = e.col - e.left
+  val cy = e.row - e.top
+  if (focus == "ed" && ov == "" && cy >= 0 && cy < n && cx >= 0 && cx <= tc) { o = o :+ rect(tx + cx, edTop() + cy, 0.12, 1, "accent") }
+  o
+}
+
+def renderPanel(): List[Map[String, Any]] = {
+  val top = panelTop()
+  val h = panelH()
+  var o: List[Map[String, Any]] = List(rect(sideW(), top, cols - sideW(), h, "panel"), rect(sideW(), top, cols - sideW(), 0.12, "rim"))
+  var x = 1
+  panels.foreach(p => {
+    val label = " " + p + " "
+    if (p == panel) { o = o :+ rect(x + sideW() - 1, top, label.length, 1, "sel") }
+    o = o :+ (if (p == panel) txtB(x + sideW() - 1, top, label, "fg") else txt(x + sideW() - 1, top, label, "dim"))
+    x = x + label.length + 1
+  })
+  val inner = h - 1
+  val left = sideW() + 1
+  val wide = cols - left - 1
+  if (panel == "problems") {
+    if (diags.isEmpty) { o = o :+ txt(left, top + 1, if (hasBuf()) "No problems in " + cur + ". Checks run when you pause typing." else "", "good") }
+    diags.drop(scrollProb).take(inner).zipWithIndex.foreach(p => {
+      val d = p._1
+      o = o :+ txt(left, top + 1 + p._2, clip("line " + padL("" + d._1, 4) + "  " + d._3, wide), if (d._2 == "error") "bad" else "warn")
+    })
+  } else if (panel == "output") {
+    val ls = outLines
+    val start = Math.max(0, ls.length - inner - scrollOut)
+    ls.drop(start).take(inner).zipWithIndex.foreach(p => { o = o :+ txt(left, top + 1 + p._2, clip(p._1, wide), if (p._1.startsWith("ERROR")) "bad" else if (p._1.startsWith("--")) "accent2" else "fg") })
+    if (ls.isEmpty) { o = o :+ txt(left, top + 1, "Nothing run yet. F5 runs the current file.", "dim") }
+  } else if (panel == "tests") {
+    if (tests.isEmpty) { o = o :+ txt(left, top + 1, "F7 runs every *_test.kb file. A test is:  test(\"adds\") { u => assertEq(1 + 1, 2) }", "dim") }
+    tests.take(inner).zipWithIndex.foreach(p => { o = o :+ txt(left, top + 1 + p._2, clip((if (p._1._1 == "PASS") "✓ " else "✗ ") + p._1._2, wide), if (p._1._1 == "PASS") "good" else "bad") })
+  } else if (panel == "diff") {
+    if (histDiff.isEmpty) { o = o :+ txt(left, top + 1, "Ctrl+H lists saved versions of this file; Enter shows what changed since then.", "dim") }
+    histDiff.take(inner).zipWithIndex.foreach(p => { val m = p._1._1; o = o :+ txt(left, top + 1 + p._2, clip(m + " " + p._1._2, wide), if (m == "+") "good" else if (m == "-") "bad" else "dim") })
+  } else if (panel == "jobs") {
+    jobLines.take(inner).zipWithIndex.foreach(p => { o = o :+ txt(left, top + 1 + p._2, clip(p._1, wide), "fg") })
+  } else if (panel == "circuit") {
+    o = o ++ renderCircuit(top, left, wide, h)
+  }
+  o
+}
+
+def renderCircuit(top: Int, left: Int, wide: Int, h: Int): List[Map[String, Any]] = {
+  var o: List[Map[String, Any]] = List()
+  if (diagrams.isEmpty) { return List(txt(left, top + 1, "No circuit in this file. Save a file with a `circuit` block and it appears here, live.", "dim")) }
+  val splitCol = (cols * 2) / 3
+  val frames = dgFrames()
+  o = o :+ Map("t" -> "diagram", "d" -> dgDiagram(), "col" -> left, "row" -> (top + 1.6), "w" -> (splitCol - left - 1), "frame" -> dgTick)
+  val ns = dgNodes()
+  val volts: List[Double] = if (frames > 0) dgDiagram()("frames")(dgTick) else List()
+  o = o :+ txtB(splitCol + 1, top + 1, "tick " + dgTick + "/" + Math.max(0, frames - 1), "accent")
+  o = o :+ txt(splitCol + 14, top + 1, "F10 F9 F8", "dim")
+  ns.take(h - 3).zipWithIndex.foreach(p => {
+    val n = p._1
+    val v = volts(n("id"))
+    val brk = dgBreaks.contains(n("name"))
+    o = o :+ txt(splitCol + 1, top + 2 + p._2, (if (brk) "● " else "  ") + padR(n("name"), 12) + padL(Math.round(v * 10) / 10.0 + "V", 6) + (if (v >= 2.5) "  HIGH" else ""), if (brk) "bad" else if (v >= 2.5) "good" else "dim")
+  })
+  if (dgHit != "") { o = o :+ txtB(left, top + h - 1, dgHit, "warn") }
+  // a scope trace of the first breakpoint, or of the last part
+  val traced = if (dgBreaks.nonEmpty) ns.find(n => n("name") == dgBreaks.head) else None
+  traced match {
+    case Some(n) =>
+      val fr = dgDiagram()("frames")
+      val x0 = (cols * 2) / 3 + 24
+      val wd = Math.max(8, cols - x0 - 2)
+      val pts = (0 to (wd - 1)).flatMap(i => { val f = fr(Math.min(frames - 1, (i * frames) / wd)); List(x0 + i * 1.0, top + h - 2 - Math.min(5.0, f(n("id")) * 0.8)) }).toList
+      if (pts.length >= 4) { o = o :+ Map("t" -> "poly", "pts" -> pts, "c" -> "warn", "wd" -> 2) }
+    case None => ()
+  }
+  o
+}
+
+def renderStatus(): List[Map[String, Any]] = {
+  val y = rows - 1
+  var o: List[Map[String, Any]] = List(rect(0, y, cols, 1, "panel2"))
+  val e = if (hasBuf()) Some(cb()) else None
+  val left = if (msg != "") msg else "Ctrl+K commands   F1 keys   F5 run   F7 test"
+  o = o :+ txt(1, y, clip(left, cols - 40), if (msg != "") "accent2" else "dim")
+  e match {
+    case Some(ed) =>
+      val errs = if (diagFor == cur) diags.count(d => d._2 == "error") else 0
+      val warns = if (diagFor == cur) diags.count(d => d._2 != "error") else 0
+      val r = "✗" + errs + " ⚠" + warns + "   Ln " + (ed.row + 1) + ", Col " + (ed.col + 1) + "   " + (if (edDirty(ed)) "unsaved" else "saved") + "   " + PName
+      o = o :+ txt(cols - r.length - 1, y, r, if (errs > 0) "bad" else "dim")
+    case None => ()
+  }
+  o
+}
+
+def renderOv(): List[Map[String, Any]] = {
+  val (x, y, w, h) = ovBox()
+  var o: List[Map[String, Any]] = List(rect(x - 0.3, y - 0.3, w + 0.6, h + 0.6, "rim"), rect(x, y, w, h, "glass"))
+  val title = if (ov == "projects") "Projects" else if (ov == "open") "Go to file" else if (ov == "palette") "Commands" else if (ov == "symbols") "Outline" else if (ov == "refs") "References to " + ovTag else if (ov == "history") "History of " + cur
+    else if (ov == "find") "Find" else if (ov == "goto") "Go to line" else if (ov == "confirm") (if (ovTag == "delfile") "Delete " + cur + "?  y / n" else "Close with unsaved changes?  y / n") else if (ov == "help") "KalebOS IDE" else if (ov == "complete") "" else
+      (if (ovTag == "newfile") "New file name" else if (ovTag == "renfile") "Rename file to" else if (ovTag == "break") "Breakpoint on which part?" else "Rename " + ovTag.drop(7) + " to")
+  if (ov == "help") {
+    val lines = List("Files        Ctrl+P open   Ctrl+N new   Ctrl+S save   Ctrl+Shift+S save all", "             Ctrl+Shift+O projects   Ctrl+W close tab   Ctrl+B sidebar", "Edit         Ctrl+Z / Y undo redo   Ctrl+C X V   Ctrl+A   Ctrl+D duplicate", "             Ctrl+/ comment   Alt+Up/Down move line   Tab / Shift+Tab indent", "Navigate     Ctrl+F find (F3 next)   Ctrl+G line   Ctrl+O outline", "             F12 definition   Shift+F12 references   F2 rename everywhere", "Complete     Ctrl+Space, or type a dot after a module name", "Run          F5 run   F7 tests   F6 next panel", "Circuits     the circuit panel redraws on every pause in typing", "             F10 / Shift+F10 step   F9 breakpoint on a part   F8 run to it", "History      Ctrl+H: every save is a Stream event; Enter diffs it", "Anything     Ctrl+K opens the command list", "", "This IDE is written in Kaleb. Its source: /usr/lib/kalebos/src/kalebos/ide", "Press any key to close.")
+    o = o :+ txtB(x + 2, y, title, "accent")
+    lines.zipWithIndex.foreach(p => { o = o :+ txt(x + 2, y + 2 + p._2, clip(p._1, w - 4), "fg") })
+  } else if (ov == "find" || ov == "goto" || ov == "prompt" || ov == "confirm") {
+    o = o :+ txtB(x + 2, y, title, "accent")
+    if (ov != "confirm") { o = o :+ rect(x + 1, y + 1.2, w - 2, 1.4, "bg"); o = o :+ txt(x + 2, y + 1.3, ovText + "▏", "fg") }
+    if (ov == "find") { o = o :+ txt(x + w - 22, y, Text.findAll(Text.escape(ovText), if (hasBuf()) edText(cb()) else "").length + " matches", "dim") }
+  } else {
+    if (ov != "complete") {
+      o = o :+ txtB(x + 2, y, title, "accent")
+      o = o :+ rect(x + 1, y + 1.0, w - 2, 1, "bg")
+      o = o :+ txt(x + 2, y + 1.0, ovText + "▏", "fg")
+    }
+    val top = ovScrollTop()
+    val base = if (ov == "complete") 0 else 2
+    ovItems.drop(top).take(12).zipWithIndex.foreach(p => {
+      val ry = y + base + p._2
+      if (p._2 + top == ovSel) { o = o :+ rect(x + 0.5, ry, w - 1, 1, "sel") }
+      o = o :+ txt(x + 1, ry, clip(p._1._1, w - 2 - Math.min(24, p._1._2.length + 2)), "fg")
+      o = o :+ txt(x + w - p._1._2.length - 2, ry, clip(p._1._2, 24), "dim")
+    })
+    if (ovItems.isEmpty && ov != "complete") { o = o :+ txt(x + 2, y + 2, "nothing matches", "dim") }
+  }
+  o
+}

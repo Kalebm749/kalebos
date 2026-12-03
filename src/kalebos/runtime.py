@@ -81,6 +81,7 @@ class Session:
         self.job_lock = threading.Lock()
         self.ctx = threading.local()       # which app (House) the running code belongs to, if any
         self.interp_lock = threading.RLock()
+        self._loading_file = None
         self.registry = Registry(self)
         self.index = Index(self.stream)
         self.houses = None
@@ -89,6 +90,8 @@ class Session:
         _apps.install(self)
         from . import lang as _lang
         _lang.install(self)
+        from . import surface as _surface
+        _surface.install(self)
         _lang.guard(self)
         if load_intents:
             self.load_intents()

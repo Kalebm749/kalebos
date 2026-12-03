@@ -1,0 +1,280 @@
+// KalebOS IDE, part 4: workspace state and everything the IDE does (projects, files, save/history, run, tests, debug).
+
+var P: String = ""                 // absolute project directory
+var PName: String = ""
+var files: List[String] = List()   // project-relative file names
+var bufs: Map[String, Ed] = Map()
+var order: List[String] = List()   // open tabs
+var cur: String = ""
+var side: Boolean = true
+var focus: String = "ed"           // "ed" or "side"
+var sideSel: Int = 0
+var sideTop: Int = 0
+var ov: String = ""                // overlay: "", projects, open, palette, find, goto, prompt, complete, symbols, refs, history, help, confirm
+var ovText: String = ""
+var ovSel: Int = 0
+var ovItems: List[(String, String, String)] = List()      // (label, detail, key)
+var ovTag: String = ""             // what a prompt/confirm is for
+var panel: String = "problems"
+var panelOn: Boolean = true
+var diags: List[(Int, String, String)] = List()           // (line, level, message) for the current buffer
+var diagVer: Int = -1
+var diagFor: String = ""
+var outLines: List[String] = List()
+var tests: List[(String, String)] = List()                // (PASS|FAIL, text)
+var diagrams: List[Map[String, Any]] = List()
+var dgTick: Int = 0
+var dgBreaks: List[String] = List()
+var dgHit: String = ""
+var findText: String = ""
+var syms: List[Sym] = List()
+var symsOf: Map[String, Int] = Map()
+var msg: String = ""
+var msgLeft: Int = 0
+var histItems: List[(String, String, Double)] = List()    // (path, hash, ts) for the current file
+var histDiff: List[(String, String)] = List()
+var histSel: Int = 0
+var dragging: Boolean = false
+var started: Boolean = false
+
+def say(s: String): Unit = { msg = s; msgLeft = 6 }
+def cb(): Ed = bufs(cur)
+def setCb(e: Ed): Unit = { bufs = bufs + (cur -> e) }
+def abs(rel: String): String = P + "/" + rel
+def hasBuf(): Boolean = cur != "" && bufs.contains(cur)
+
+// ---------------------------------------------------------------- projects and files
+def projectsDir(): String = Files.home + "/projects"
+
+def listProjects(): List[String] = {
+  Files.mkdir(projectsDir())
+  Files.list(projectsDir()).filter(f => f("dir")).map(f => f("name"))
+}
+
+def scanFiles(dir: String, rel: String, depth: Int): List[String] = {
+  if (depth > 3) List()
+  else Files.list(dir).flatMap(f => {
+    val n = f("name")
+    if (n.startsWith(".")) List()
+    else if (f("dir")) scanFiles(dir + "/" + n, rel + n + "/", depth + 1)
+    else if (n.endsWith(".kb") || n.endsWith(".txt") || n.endsWith(".md") || n.endsWith(".csv")) List(rel + n)
+    else List()
+  })
+}
+
+def refreshFiles(): Unit = { files = scanFiles(P, "", 0) }
+
+val projectTemplate = "// main.kb: a circuit. F5 runs it, F6 switches panels, Ctrl+K lists every command.\ncircuit Main {\n  val go   = Button(\"go\")\n  val gate = Switch()\n  Battery(5) --> gate.sig\n  go --> gate.ctl\n  gate --> Resistor(0.8) --> Lamp(\"light\") --> Ground()\n  at(2, go, 5)\n}\n"
+
+def openProject(name: String): Unit = {
+  val nm = name.trim.replaceAll("[^A-Za-z0-9_-]", "")
+  if (nm == "") { say("a project name is letters, digits, - and _") }
+  else {
+    PName = nm
+    P = projectsDir() + "/" + nm
+    Files.mkdir(P)
+    refreshFiles()
+    if (files.isEmpty) { Files.write(P + "/main.kb", projectTemplate); refreshFiles() }
+    bufs = Map()
+    order = List()
+    cur = ""
+    outLines = List()
+    tests = List()
+    diagrams = List()
+    Files.write(Files.data + "/ide/last", nm)
+    Stream.publish("ide", "project-opened", nm)
+    openFile(if (files.contains("main.kb")) "main.kb" else files.head)
+    syms = indexAll(allTexts())
+    ov = ""
+    focus = "ed"
+  }
+}
+
+def allTexts(): Map[String, String] = {
+  var m: Map[String, String] = Map()
+  files.foreach(f => { m = m + (f -> (if (bufs.contains(f)) edText(bufs(f)) else Files.read(abs(f)))) })
+  m
+}
+
+def openFile(rel: String): Unit = {
+  if (!bufs.contains(rel)) {
+    val t = if (Files.exists(abs(rel))) Files.read(abs(rel)) else ""
+    bufs = bufs + (rel -> edNew(rel, t))
+  }
+  if (!order.contains(rel)) { order = order :+ rel }
+  cur = rel
+  diagVer = -1
+  focus = "ed"
+}
+
+def closeTab(rel: String): Unit = {
+  val i = order.indexOf(rel)
+  order = order.filter(x => x != rel)
+  bufs = bufs - rel
+  if (cur == rel) { cur = if (order.isEmpty) "" else order(Math.min(i, order.length - 1)) }
+  if (cur == "" && files.nonEmpty) { openFile(files.head) }
+}
+
+def nextTab(d: Int): Unit = {
+  if (order.length > 1) {
+    val i = order.indexOf(cur)
+    cur = order((i + d + order.length) % order.length)
+    diagVer = -1
+  }
+}
+
+def newFile(name: String): Unit = {
+  val n = name.trim
+  if (n == "" || n.contains("..") || n.startsWith("/")) { say("give a file name like util.kb") }
+  else {
+    val rel = if (n.contains(".")) n else n + ".kb"
+    if (!Files.exists(abs(rel))) { Files.write(abs(rel), "") }
+    refreshFiles()
+    openFile(rel)
+    say("created " + rel)
+  }
+}
+
+def deleteFile(rel: String): Unit = {
+  Files.delete(abs(rel))
+  Stream.publish("ide", "deleted", PName + "/" + rel)
+  closeTab(rel)
+  refreshFiles()
+  say("deleted " + rel)
+}
+
+def renameFile(old: String, nw: String): Unit = {
+  val rel = if (nw.contains(".")) nw else nw + ".kb"
+  if (Files.exists(abs(rel))) { say(rel + " already exists") }
+  else {
+    Files.rename(abs(old), abs(rel))
+    if (bufs.contains(old)) { val e = bufs(old); bufs = (bufs - old) + (rel -> e.copy(path = rel)); order = order.map(x => if (x == old) rel else x); if (cur == old) { cur = rel } }
+    refreshFiles()
+    say("renamed to " + rel)
+  }
+}
+
+// ---------------------------------------------------------------- saving: every save is a Stream event with a snapshot
+def saveBuf(rel: String): Unit = {
+  val e = bufs(rel)
+  val t = edText(e)
+  Files.write(abs(rel), t)
+  val h = Text.hash(t)
+  Files.write(Files.data + "/ide/history/" + h, t)
+  Stream.publish("ide", "saved", PName + "/" + rel + "|" + h)
+  bufs = bufs + (rel -> e.copy(saved = t))
+  syms = indexAll(allTexts())
+}
+
+def saveAll(): Unit = { order.foreach(r => { if (edDirty(bufs(r))) { saveBuf(r) } }) }
+
+def loadHistory(): Unit = {
+  val key = PName + "/" + cur + "|"
+  histItems = Stream.of("event").filter(e => e("text").startsWith(key)).reverse.map(e => (cur, e("text").drop(key.length), e("ts")))
+  histSel = 0
+}
+
+def showDiff(i: Int): Unit = {
+  if (i >= 0 && i < histItems.length) {
+    val old = Files.read(Files.data + "/ide/history/" + histItems(i)._2)
+    histDiff = diffLines(old.split("\n").toList, edText(cb()).split("\n").toList)
+    panel = "diff"
+    panelOn = true
+  }
+}
+
+def restoreVersion(i: Int): Unit = {
+  if (i >= 0 && i < histItems.length) {
+    val old = Files.read(Files.data + "/ide/history/" + histItems(i)._2)
+    val e = edPush(cb(), "restore")
+    setCb(e.copy(lines = old.split("\n").toList, row = 0, col = 0, ar = -1, ac = -1, ver = e.ver + 1))
+    say("restored that version (undo with Ctrl+Z)")
+  }
+}
+
+// ---------------------------------------------------------------- diagnostics: static check + a sandboxed trial run
+def refreshDiags(): Unit = {
+  if (hasBuf()) {
+    val e = cb()
+    val text = edText(e)
+    var ds: List[(Int, String, String)] = Kaleb.check(text).map(m => (m("line"), m("level"), m("message")))
+    if (e.path.endsWith(".kb")) {
+      val r = Kaleb.scratch(text)
+      if (!r("ok") && !ds.exists(d => d._3 == r("error").replaceAll("^line [0-9]+: ", ""))) {
+        ds = ds :+ (r("line"), "error", r("error").replaceAll("^line [0-9]+: ", ""))
+      }
+      diagrams = r("diagrams")
+      dgTick = clamp(dgTick, 0, 39)
+    }
+    diags = ds.sortBy(d => d._1)
+    diagVer = e.ver
+    diagFor = cur
+  }
+}
+
+// ---------------------------------------------------------------- run, test, debug
+val testPrelude = "def test(name: String)(f: Int => Unit): Unit = { try { f(0); println(\"PASS \" + name) } catch { case e: Exception => println(\"FAIL \" + name + \": \" + e.getMessage) } }\ndef assertEq(a: Any, b: Any): Unit = if (a != b) throw new Exception(\"expected \" + b + \" but got \" + a)\ndef assertTrue(c: Boolean, why: String): Unit = if (!c) throw new Exception(why)\n"
+
+def runCurrent(): Unit = {
+  if (hasBuf()) {
+    saveBuf(cur)
+    val r = Kaleb.exec(edText(cb()), cur)
+    outLines = outLines ++ List("-- run " + cur + " --") ++ r("out").split("\n").toList.filter(l => l != "") ++
+      (if (r("ok")) List("ok" + (if (r("circuits").nonEmpty) "   circuits: " + r("circuits").mkString(", ") else "")) else List("ERROR " + r("error")))
+    outLines = outLines.takeRight(400)
+    Stream.publish("ide", "ran", PName + "/" + cur + (if (r("ok")) " ok" else " failed"))
+    refreshDiags()
+    panel = if (!r("ok")) "problems" else if (diagrams.nonEmpty) "circuit" else "output"
+    panelOn = true
+    say(if (r("ok")) "ran " + cur else "error: " + r("error"))
+  }
+}
+
+def runTests(): Unit = {
+  saveAll()
+  val targets = files.filter(f => f.endsWith("_test.kb"))
+  val list = if (targets.isEmpty && hasBuf()) List(cur) else targets
+  var res: List[(String, String)] = List()
+  list.foreach(f => {
+    val r = Kaleb.exec(testPrelude + edText(if (bufs.contains(f)) bufs(f) else edNew(f, Files.read(abs(f)))), f)
+    r("out").split("\n").toList.filter(l => l.startsWith("PASS") || l.startsWith("FAIL")).foreach(l => { res = res :+ (l.take(4), f + ": " + l.drop(5)) })
+    if (!r("ok")) { res = res :+ ("FAIL", f + ": " + r("error")) }
+  })
+  tests = res
+  panel = "tests"
+  panelOn = true
+  val bad = res.count(t => t._1 == "FAIL")
+  Stream.publish("ide", "tested", PName + ": " + (res.length - bad) + " passed, " + bad + " failed")
+  say(if (res.isEmpty) "no tests found (define test(\"name\") { u => ... } or name a file *_test.kb)" else (res.length - bad) + " passed, " + bad + " failed")
+}
+
+def dgDiagram(): Map[String, Any] = if (diagrams.isEmpty) Map() else diagrams.last
+def dgFrames(): Int = if (diagrams.isEmpty) 0 else dgDiagram()("frames").length
+def dgNodes(): List[Map[String, Any]] = if (diagrams.isEmpty) List() else dgDiagram()("nodes")
+
+def dgStep(d: Int): Unit = { val n = dgFrames(); if (n > 0) { dgTick = clamp(dgTick + d, 0, n - 1) } }
+
+def dgToggleBreak(name: String): Unit = {
+  if (dgNodes().exists(n => n("name") == name)) {
+    dgBreaks = if (dgBreaks.contains(name)) dgBreaks.filter(b => b != name) else dgBreaks :+ name
+    say((if (dgBreaks.contains(name)) "breakpoint on " else "removed breakpoint on ") + name)
+  } else say("no part named " + name + " in the circuit")
+}
+
+// run forward from the current tick to the next tick where a breakpoint part is HIGH
+def dgContinue(): Unit = {
+  val fr = dgDiagram()
+  if (diagrams.isEmpty || dgBreaks.isEmpty) { say("set a breakpoint first: Ctrl+K, break <part>, or F9 on a part name") }
+  else {
+    val idx = dgNodes().filter(n => dgBreaks.contains(n("name"))).map(n => n("id"))
+    val frames = fr("frames")
+    var t = dgTick + 1
+    var hit = -1
+    while (hit < 0 && t < frames.length) {
+      if (idx.exists(i => frames(t)(i) >= 2.5)) { hit = t }
+      t = t + 1
+    }
+    if (hit >= 0) { dgTick = hit; dgHit = "stopped at tick " + hit; say(dgHit) }
+    else { dgTick = frames.length - 1; say("no breakpoint was hit; at the last tick") }
+  }
+}

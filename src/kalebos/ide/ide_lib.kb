@@ -1,0 +1,130 @@
+// KalebOS IDE, part 1: text utilities, syntax highlighting and a line diff. Everything here is Kaleb.
+
+def clamp(x: Int, lo: Int, hi: Int): Int = if (x < lo) lo else if (x > hi) hi else x
+def rep(s: String, n: Int): String = if (n <= 0) "" else (1 to n).map(i => s).mkString
+def padR(s: String, n: Int): String = if (s.length >= n) s.take(n) else s + rep(" ", n - s.length)
+def padL(s: String, n: Int): String = if (s.length >= n) s else rep(" ", n - s.length) + s
+def clip(s: String, n: Int): String = if (s.length <= n) s else if (n <= 1) s.take(n) else s.take(n - 1) + "~"
+def lead(s: String): Int = { var i = 0; while (i < s.length && s.charAt(i) == " ") { i = i + 1 }; i }
+def isWordChar(c: String): Boolean = c.isLetterOrDigit || c == "_"
+
+// the word under or just before column c
+def wordAt(line: String, c: Int): (Int, Int) = {
+  var a = clamp(c, 0, line.length)
+  var b = a
+  while (a > 0 && isWordChar(line.charAt(a - 1))) { a = a - 1 }
+  while (b < line.length && isWordChar(line.charAt(b))) { b = b + 1 }
+  (a, b)
+}
+
+// ---------------------------------------------------------------- syntax highlighting
+// A line becomes a list of (text, colour). Colours are theme names understood by the surface.
+var hlKeywords: List[String] = List()
+var hlParts: List[String] = List()
+var hlCache: Map[String, List[(String, String)]] = Map()
+
+def hlInit(): Unit = {
+  hlKeywords = Kaleb.keywords ++ List("circuit", "component", "intent", "app", "at", "on", "every", "after", "daily", "yield")
+  hlParts = Kaleb.parts
+}
+
+def hlScan(line: String): List[(String, String)] = {
+  var out: List[(String, String)] = List()
+  var i = 0
+  val n = line.length
+  while (i < n) {
+    val c = line.charAt(i)
+    if (c == "/" && i + 1 < n && line.charAt(i + 1) == "/") {
+      out = out :+ (line.drop(i), "dim")
+      i = n
+    } else if (c == "\"") {
+      var j = i + 1
+      while (j < n && line.charAt(j) != "\"") { j = if (line.charAt(j) == "\\") j + 2 else j + 1 }
+      j = Math.min(n, j + 1)
+      out = out :+ (line.slice(i, j), "good")
+      i = j
+    } else if (c.isDigit) {
+      var j = i
+      while (j < n && (line.charAt(j).isDigit || line.charAt(j) == ".")) { j = j + 1 }
+      out = out :+ (line.slice(i, j), "warn")
+      i = j
+    } else if (c.isLetter || c == "_") {
+      var j = i
+      while (j < n && isWordChar(line.charAt(j))) { j = j + 1 }
+      val w = line.slice(i, j)
+      val col = if (hlKeywords.contains(w)) "accent" else if (hlParts.contains(w)) "accent2" else if (w.charAt(0).isUpper) "rim2" else "fg"
+      out = out :+ (w, col)
+      i = j
+    } else if (c == "-" && line.slice(i, i + 3) == "-->") {
+      out = out :+ ("-->", "bad")
+      i = i + 3
+    } else {
+      out = out :+ (c, "fg")
+      i = i + 1
+    }
+  }
+  out
+}
+
+def hlLine(line: String): List[(String, String)] = {
+  hlCache.get(line) match {
+    case Some(r) => r
+    case None =>
+      val r = hlScan(line)
+      if (hlCache.size > 4000) { hlCache = Map() }
+      hlCache = hlCache + (line -> r)
+      r
+  }
+}
+
+// ---------------------------------------------------------------- line diff (prefix/suffix trim, then LCS)
+// Returns a list of (mark, text): " " same, "-" removed, "+" added.
+def diffLines(a: List[String], b: List[String]): List[(String, String)] = {
+  var p = 0
+  while (p < a.length && p < b.length && a(p) == b(p)) { p = p + 1 }
+  var s = 0
+  while (s < a.length - p && s < b.length - p && a(a.length - 1 - s) == b(b.length - 1 - s)) { s = s + 1 }
+  val ma = a.slice(p, a.length - s)
+  val mb = b.slice(p, b.length - s)
+  val head = a.take(p).map(x => (" ", x))
+  val tail = a.drop(a.length - s).map(x => (" ", x))
+  if (ma.length * mb.length > 90000) {
+    head ++ ma.map(x => ("-", x)) ++ mb.map(x => ("+", x)) ++ tail
+  } else {
+    // LCS table over the changed middle
+    val n = ma.length
+    val m = mb.length
+    var rows: List[List[Int]] = List.fill(n + 1)(List.fill(m + 1)(0))
+    var i = n - 1
+    while (i >= 0) {
+      var cur = rows(i)
+      val below = rows(i + 1)
+      var j = m - 1
+      while (j >= 0) {
+        cur = cur.updated(j, if (ma(i) == mb(j)) below(j + 1) + 1 else Math.max(below(j), cur(j + 1)))
+        j = j - 1
+      }
+      rows = rows.updated(i, cur)
+      i = i - 1
+    }
+    var out: List[(String, String)] = List()
+    var x = 0
+    var y = 0
+    while (x < n && y < m) {
+      if (ma(x) == mb(y)) { out = out :+ (" ", ma(x)); x = x + 1; y = y + 1 }
+      else if (rows(x + 1)(y) >= rows(x)(y + 1)) { out = out :+ ("-", ma(x)); x = x + 1 }
+      else { out = out :+ ("+", mb(y)); y = y + 1 }
+    }
+    while (x < n) { out = out :+ ("-", ma(x)); x = x + 1 }
+    while (y < m) { out = out :+ ("+", mb(y)); y = y + 1 }
+    head ++ out ++ tail
+  }
+}
+
+// ---------------------------------------------------------------- scene helpers
+def rect(col: Double, row: Double, w: Double, h: Double, c: String): Map[String, Any] =
+  Map("t" -> "rect", "col" -> col, "row" -> row, "w" -> w, "h" -> h, "c" -> c)
+def txt(col: Double, row: Double, s: String, c: String): Map[String, Any] =
+  Map("t" -> "txt", "col" -> col, "row" -> row, "s" -> s, "c" -> c)
+def txtB(col: Double, row: Double, s: String, c: String): Map[String, Any] =
+  Map("t" -> "txt", "col" -> col, "row" -> row, "s" -> s, "c" -> c, "b" -> true)

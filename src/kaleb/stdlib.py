@@ -28,7 +28,7 @@ class StdMixin:
         'toMap', 'toSet', 'isDefined', 'get', 'capitalize', 'lines', 'abs', 'indices',
         'unzip', 'swap', 'getMessage', 'message', 'mkString', 'toBoolean', 'isNaN',
         'floor', 'ceil', 'round', 'sqrt', 'iterator', 'keySet', 'chars', 'toChar',
-        'isDigit', 'isLetter', 'name',
+        'isDigit', 'isLetter', 'name', 'isUpper', 'isLower', 'isWhitespace', 'isLetterOrDigit', 'trimStart', 'trimEnd',
     }
 
     # ---------- builtins ----------
@@ -215,7 +215,20 @@ class StdMixin:
         if name == 'endsWith': return s.endswith(a[0])
         if name == 'replace': return s.replace(a[0], a[1])
         if name == 'substring': return s[a[0]:a[1]] if len(a) > 1 else s[a[0]:]
-        if name == 'indexOf': return s.find(a[0])
+        if name == 'indexOf': return s.find(a[0], a[1]) if len(a) > 1 else s.find(a[0])
+        if name == 'lastIndexOf': return s.rfind(a[0])
+        if name == 'slice': return s[a[0]:a[1]]
+        if name == 'replaceAll':
+            import re
+            return re.sub(a[0], a[1], s)
+        if name == 'compareTo': return (s > a[0]) - (s < a[0])
+        if name == 'trimStart': return s.lstrip()
+        if name == 'trimEnd': return s.rstrip()
+        if name == 'stripSuffix': return s[:-len(a[0])] if a[0] and s.endswith(a[0]) else s
+        if name == 'isUpper': return s.isupper()
+        if name == 'isLower': return s.islower()
+        if name == 'isWhitespace': return s.isspace()
+        if name == 'isLetterOrDigit': return s.isalnum()
         if name == 'charAt': return s[a[0]]
         if name == 'reverse': return s[::-1]
         if name == 'take': return s[:a[0]]
@@ -365,6 +378,16 @@ class StdMixin:
             i = 0
             while i < len(xs) and p(xs[i]): i += 1
             return xs[i:]
+        if name == 'indexWhere':
+            return next((i for i, x in enumerate(xs) if p(x)), -1)
+        if name == 'lastIndexWhere':
+            return next((i for i in range(len(xs) - 1, -1, -1) if p(xs[i])), -1)
+        if name == 'span':
+            i = 0
+            while i < len(xs) and p(xs[i]): i += 1
+            return (xs[:i], xs[i:])
+        if name == 'patch':
+            return xs[:a[0]] + list(a[1]) + xs[a[0] + a[2]:]
         if name == 'head':
             if not xs: raise _nse('head of empty list')
             return xs[0]

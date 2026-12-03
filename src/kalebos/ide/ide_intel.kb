@@ -1,0 +1,75 @@
+// KalebOS IDE, part 3: code intelligence over the whole project: symbols, definitions, references, rename, completion.
+
+case class Sym(name: String, kind: String, file: String, line: Int, col: Int)
+
+val symRx = "^\\s*(?:private\\s+|override\\s+|lazy\\s+)*(def|val|var|class|object|trait|circuit|component)\\s+([A-Za-z_][A-Za-z_0-9]*)"
+val intentRx = "intent\\(\\s*\"([^\"{]+)"
+
+def symsOfText(file: String, text: String): List[Sym] = {
+  var out: List[Sym] = List()
+  val ls = text.split("\n").toList
+  var i = 0
+  while (i < ls.length) {
+    val l = ls(i)
+    val m = Text.findAll(symRx, l)
+    if (m.nonEmpty) {
+      val h = m.head
+      val g = h("groups")
+      out = out :+ Sym(g(1), g(0), file, i, l.indexOf(g(1), h("start")))
+    } else if (l.contains("intent(")) {
+      val k = Text.findAll(intentRx, l)
+      if (k.nonEmpty) {
+        val h = k.head
+        val g = h("groups")
+        out = out :+ Sym(g.head.trim, "intent", file, i, l.indexOf("intent("))
+      }
+    }
+    i = i + 1
+  }
+  out
+}
+
+// texts: Map(path -> text)
+def indexAll(texts: Map[String, String]): List[Sym] =
+  texts.keys.toList.sorted.flatMap(f => symsOfText(f, texts(f)))
+
+def defsOf(syms: List[Sym], name: String): List[Sym] = syms.filter(s => s.name == name)
+
+def refsOf(texts: Map[String, String], name: String): List[(String, Int, Int, String)] = {
+  var out: List[(String, Int, Int, String)] = List()
+  val rx = "\\b" + Text.escape(name) + "\\b"
+  texts.keys.toList.sorted.foreach(f => {
+    val ls = texts(f).split("\n").toList
+    var i = 0
+    while (i < ls.length) {
+      val ms = Text.findAll(rx, ls(i))
+      ms.foreach(m => { out = out :+ (f, i, m("start"), ls(i)) })
+      i = i + 1
+    }
+  })
+  out
+}
+
+def renameIn(text: String, old: String, nw: String): String = Text.replaceAll("\\b" + Text.escape(old) + "\\b", nw, text)
+
+def validName(s: String): Boolean = s.matches("[A-Za-z_][A-Za-z_0-9]*") && !Kaleb.keywords.contains(s)
+
+// ---------------------------------------------------------------- completion
+// context-aware: after `Module.` offer that module's members; otherwise keywords, parts, project symbols and module names
+def completions(line: String, col: Int, syms: List[Sym]): (Int, List[(String, String)]) = {
+  val (a, b) = wordAt(line, col)
+  val prefix = line.slice(a, col).toLowerCase
+  val dotted = a > 0 && line.charAt(a - 1) == "."
+  val mods = Kaleb.modules
+  val cands: List[(String, String)] =
+    if (dotted) {
+      val (ma, mb) = wordAt(line, a - 1)
+      val m = line.slice(ma, a - 1)
+      if (mods.contains(m)) mods(m).map(x => (x, m)) else List()
+    } else {
+      hlKeywords.map(k => (k, "keyword")) ++ hlParts.map(p => (p, "part")) ++ syms.map(s => (s.name, s.kind)) ++ mods.keys.toList.map(m => (m, "module"))
+    }
+  val seen = cands.filter(c => c._1.toLowerCase.startsWith(prefix) && c._1.toLowerCase != prefix).map(c => c._1).distinct
+  val ranked = seen.sorted.take(40)
+  (a, ranked.map(n => (n, cands.find(c => c._1 == n).get._2)).take(12))
+}

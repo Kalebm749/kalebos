@@ -44,6 +44,10 @@ forest-green glass, a dusk sky fading to red. Themes: `aero` (default), `copper`
 **Software:** `install <pkg>`, `remove <pkg>`, `apps <word>` (search), `update`, `upgrade`, `software`.
 Installs run in the background and the Stream tells you when they finish. Packages come from the Debian archive (apt).
 
+## The IDE
+
+Say `ide`. A full development environment written in Kaleb itself: projects, editor, completion, rename, diagnostics, run, tests, a circuit debugger and Stream-backed history. See [docs/IDE.md](docs/IDE.md).
+
 ## Applications and interaction
 
 There is no menu. Say `apps`, or ask for what you want: `find app wifi`. Fourteen native applications share the Stream (see [docs/APPS.md](docs/APPS.md)):

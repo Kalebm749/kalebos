@@ -1,0 +1,10 @@
+// "ide" opens the Kaleb IDE: a window whose every behaviour is Kaleb source (src/kalebos/ide/*.kb).
+intent(List("ide", "open ide", "open the ide"), "ide - open the Kaleb IDE (projects, editor, run, tests, circuits, history)") { _x =>
+  Kaleb.load("ide_lib")
+  Kaleb.load("ide_ed")
+  Kaleb.load("ide_intel")
+  Kaleb.load("ide_state")
+  Kaleb.load("ide_app")
+  Win.open("IDE", ide)
+  Card("IDE", "The IDE is open. Ctrl+K lists every command; F1 shows the keys.")
+}

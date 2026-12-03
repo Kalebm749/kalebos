@@ -153,3 +153,17 @@ arguments to a function defined in the same program, arithmetic on a String, a `
 Workshop keeps one model with two faces. `design Name`, `add Battery(5) as b`, `wire b to sw.sig`, `design show` (diagram + source + trial run),
 `design save`. `source <circuit>` writes any circuit back out as Kaleb source; `design <existing circuit>` imports it into the designer.
 Limitation: a `Fn(...)` part holds code, so it cannot be written as source; the designer drives the same wiring API from the Lens, there is no drag-and-drop canvas yet.
+
+## Windows, files and text (the IDE's API)
+
+`Win.open("Title", handler)` opens a window. `handler(event)` is called for each event and returns the whole scene (a `List` of op maps), or a map
+`Map("scene" -> ..., "tick" -> 500, "title" -> ..., "close" -> true)`. Events are maps with `type` of `open`, `key`, `click`, `dclick`, `drag`,
+`release`, `scroll`, `resize` or `tick`, plus `cols`, `rows`, `cw`, `ch`, `w`, `h`; key events add `key`, `text`, `ctrl`, `shift`, `alt`; mouse events add `col`, `row`, `x`, `y`.
+Ops: `rect`, `txt`, `line`, `poly`, `diagram` (cell coordinates unless `"px" -> true`). Colours are theme names (`fg dim accent accent2 warn good bad glass field bg panel panel2 sel line hot rim`) or `#rrggbb`.
+`Win.clipboard`, `Win.setClipboard(s)`. `Win.open` needs the `system` permission.
+
+`Files` is confined to the things directory, the home directory and the data directory: `list read write delete rename exists isDir mkdir mtime home data join name parent` (permission `files`).
+`Text`: `findAll(regex, s)`, `replaceAll`, `escape`, `hash`, `ord`, `chr`.
+`Kaleb`: `exec(src, name)`, `scratch(src)` (throwaway interpreter, returns diagrams), `check(src)`, `modules`, `jobs`, `load(name)`, `parts`, `keywords`.
+`Stream.publish(source, type, text)` emits an application event. Maps support `m + (k -> v)` and `m - k`; `List.fill/range/tabulate`.
+See [IDE.md](IDE.md) for a program that uses all of it.

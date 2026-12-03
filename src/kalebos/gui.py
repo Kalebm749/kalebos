@@ -76,6 +76,11 @@ class App(tk.Tk):
         self.session = session or Session()
         self.session.on_theme = self._theme_from_thread
         self.session.on_edit = self._edit_from_thread
+        self.session.on_surface = self._surface_from_thread
+        self.session.get_clipboard = self._get_clip
+        self.session.set_clipboard = self._set_clip
+        self._pending_surface = None
+        self.surf = None
         self.session.on_lock = self._lock_from_thread
         self._pending_lock = False
         self.locker = None
@@ -220,6 +225,145 @@ class App(tk.Tk):
             e.delete(0, 'end')
             self.lock_msg.configure(text='not that one', fg=self.th['bad'])
             self.after(1500, lambda: self.locker and self.lock_msg.configure(text='locked \u2014 type your passphrase', fg=self.th['dim']))
+
+    # ------------------------------------------------------------ Win: surfaces driven by Kaleb programs (the IDE)
+    def _surface_from_thread(self, sf):
+        self._pending_surface = sf
+
+    def _get_clip(self):
+        try:
+            return self.clipboard_get()
+        except tk.TclError:
+            return ''
+
+    def _set_clip(self, s):
+        self.clipboard_clear()
+        self.clipboard_append(s)
+
+    def surf_color(self, c):
+        t = self.th
+        if not c:
+            return t['fg']
+        pal = {'bg': lerp(t['glass'], '#000000', 0.55), 'panel': lerp(t['glass'], '#ffffff', 0.08), 'panel2': lerp(t['glass'], '#ffffff', 0.16),
+               'sel': lerp(t['glass'], t['rim'][1], 0.55), 'line': lerp(t['glass'], '#ffffff', 0.1), 'hot': lerp(t['glass'], t['rim'][2], 0.7),
+               'glass': t['glass'], 'rim': t['rim'][1], 'rim2': t['rim'][0], 'errbg': lerp(t['glass'], t['red_l'], 0.5)}
+        if c in pal:
+            return pal[c]
+        v = t.get(c)
+        if isinstance(v, str):
+            return v
+        return c if str(c).startswith('#') else t['fg']
+
+    def open_surface(self, sf):
+        self.close_surface()
+        g = self._geom
+        sx0, sy0, sx1, sy1 = g['stream']
+        cvs = tk.Canvas(self.cv, bg=self.surf_color('bg'), highlightthickness=2, highlightbackground=self.th['rim'][1], borderwidth=0)
+        self.surf = sf
+        self.surf_cv = cvs
+        self.surf_win = self.cv.create_window(sx0 + 10, sy0 + 10, anchor='nw', window=cvs)
+        self._geom = self.rects()
+        self.surf = sf
+        self.fit_surface()
+        self.surf_job = None
+        cw, ch = self.f_mono.measure('M'), self.f_mono.metrics('linespace')
+        sf.resize(sx1 - sx0 - 24, sy1 - sy0 - 24, cw, ch)
+        cvs.bind('<Key>', self.surf_key)
+        cvs.bind('<Button-1>', lambda e: (cvs.focus_set(), self.surf_mouse('click', e))[1])
+        cvs.bind('<Double-Button-1>', lambda e: self.surf_mouse('dclick', e))
+        cvs.bind('<B1-Motion>', lambda e: self.surf_mouse('drag', e))
+        cvs.bind('<ButtonRelease-1>', lambda e: self.surf_mouse('release', e))
+        cvs.bind('<Button-4>', lambda e: self.surf_scroll(-3))
+        cvs.bind('<Button-5>', lambda e: self.surf_scroll(3))
+        cvs.bind('<MouseWheel>', lambda e: self.surf_scroll(-3 if e.delta > 0 else 3))
+        cvs.bind('<Configure>', self.surf_conf)
+        cvs.focus_set()
+        self.surf_deliver({'type': 'open'})
+
+    def surf_conf(self, e):
+        sf = self.surf
+        if sf and (abs(e.width - sf.w) > 4 or abs(e.height - sf.h) > 4):
+            sf.resize(e.width - 4, e.height - 4)
+            self.surf_deliver({'type': 'resize'})
+
+    def surf_deliver(self, ev):
+        sf = self.surf
+        if not sf:
+            return
+        sf.send(ev)
+        if sf.closed:
+            self.close_surface()
+            return
+        self.surf_draw()
+        if self.surf_job:
+            self.after_cancel(self.surf_job)
+            self.surf_job = None
+        if sf.tick > 0:
+            self.surf_job = self.after(sf.tick, lambda: self.surf_deliver({'type': 'tick'}))
+
+    def surf_key(self, e):
+        ks = e.keysym
+        ch = e.char if e.char and e.char.isprintable() and not (e.state & 4) and not (e.state & 8) else ''
+        if ks in ('Shift_L', 'Shift_R', 'Control_L', 'Control_R', 'Alt_L', 'Alt_R', 'Caps_Lock', 'Meta_L', 'Meta_R', 'ISO_Level3_Shift'):
+            return 'break'
+        self.surf_deliver({'type': 'key', 'key': ks, 'text': ch, 'ctrl': bool(e.state & 4), 'shift': bool(e.state & 1), 'alt': bool(e.state & 8)})
+        return 'break'
+
+    def surf_mouse(self, kind, e):
+        sf = self.surf
+        if not sf:
+            return
+        self.surf_deliver({'type': kind, 'x': e.x, 'y': e.y, 'col': max(0, e.x // sf.cw), 'row': max(0, e.y // sf.ch), 'shift': bool(e.state & 1), 'ctrl': bool(e.state & 4)})
+
+    def surf_scroll(self, dy):
+        self.surf_deliver({'type': 'scroll', 'dy': dy})
+
+    def surf_draw(self):
+        sf, cv = self.surf, self.surf_cv
+        cv.delete('all')
+        cw, ch = sf.cw, sf.ch
+        fonts = {'mono': self.f_mono, 'monob': self.f_mono_b, 'sans': self.f_sans, 'title': self.f_title, 'small': self.f_small}
+        for o in sf.scene:
+            t = o.get('t')
+            px = o.get('px')
+            X = (lambda v: v) if px else (lambda v: v * cw)
+            Y = (lambda v: v) if px else (lambda v: v * ch)
+            try:
+                if t == 'rect':
+                    x, y = X(o.get('col', o.get('x', 0))), Y(o.get('row', o.get('y', 0)))
+                    w, h = X(o.get('w', 1)), Y(o.get('h', 1))
+                    cv.create_rectangle(x, y, x + w, y + h, fill=self.surf_color(o.get('c', 'panel')), outline=self.surf_color(o['o']) if o.get('o') else '')
+                elif t == 'txt':
+                    f = fonts.get(o.get('f') or ('monob' if o.get('b') else 'mono'), self.f_mono)
+                    cv.create_text(X(o.get('col', o.get('x', 0))), Y(o.get('row', o.get('y', 0))), anchor='nw', text=str(o.get('s', '')), font=f,
+                                   fill=self.surf_color(o.get('c', 'fg')))
+                elif t == 'line':
+                    cv.create_line(X(o.get('x1', 0)), Y(o.get('y1', 0)), X(o.get('x2', 0)), Y(o.get('y2', 0)), fill=self.surf_color(o.get('c', 'dim')), width=o.get('wd', 1))
+                elif t == 'poly':
+                    pts = o.get('pts', [])
+                    if len(pts) >= 4:
+                        cv.create_line(*[X(v) if i % 2 == 0 else Y(v) for i, v in enumerate(pts)], fill=self.surf_color(o.get('c', 'accent')), width=o.get('wd', 2))
+                elif t == 'diagram':
+                    d = o.get('d')
+                    if d and d.get('nodes') is not None:
+                        n = len(d.get('frames') or [])
+                        i = max(0, min(int(o.get('frame', n - 1)), n - 1)) if n else 0
+                        volts = d['frames'][i] if n else [0.0] * len(d['nodes'])
+                        x0, y0, w = X(o.get('col', 0)), Y(o.get('row', 0)), X(o.get('w', 40))
+                        self.draw_circuit(d, y0 - 30, x0 + w, x0 - 22, sc=cv, frame=(volts, i, n), header=False)
+            except Exception:
+                continue
+
+    def close_surface(self):
+        if self.surf is None:
+            return
+        if self.surf_job:
+            self.after_cancel(self.surf_job)
+            self.surf_job = None
+        self.cv.delete(self.surf_win)
+        self.surf_cv.destroy()
+        self.surf = None
+        self.entry.focus_set()
 
     def _edit_from_thread(self, name):
         self._pending_edit = name
@@ -490,6 +634,15 @@ class App(tk.Tk):
         self.draw_static()
         self.reflow()
         self.draw_dynamic()
+        self.fit_surface()
+
+    def fit_surface(self):
+        if self.surf is None:
+            return
+        sx0, sy0, sx1, sy1 = self._geom['stream']
+        self.cv.coords(self.surf_win, sx0 + 10, sy0 + 10)
+        self.cv.itemconfigure(self.surf_win, width=sx1 - sx0 - 20, height=sy1 - sy0 - 20)
+        self.cv.tag_raise(self.surf_win)
 
     # ------------------------------------------------------------ theme
     def apply_theme(self, name):
@@ -1268,6 +1421,9 @@ class App(tk.Tk):
         if self._pending_edit:
             name, self._pending_edit = self._pending_edit, None
             self.after(50, lambda: self.open_editor(name))
+        if self._pending_surface:
+            sf, self._pending_surface = self._pending_surface, None
+            self.after(50, lambda: self.open_surface(sf))
         if self._pending_theme:
             name, self._pending_theme = self._pending_theme, None
             self.apply_theme(name)

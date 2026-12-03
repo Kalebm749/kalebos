@@ -26,6 +26,8 @@ GUARDS = {
     'Stream': {'emit': 'stream.write', 'fork': 'stream.write', 'switch': 'stream.write', 'void': 'stream.write', 'undo': 'stream.write',
                'of': 'stream.read', 'search': 'stream.read', 'recent': 'stream.read'},
     'Programs': {'run': 'exec', 'delete': 'files', 'edit': 'files'},
+    'Files': {k: 'files' for k in ('read', 'write', 'delete', 'rename', 'mkdir', 'list')},
+    'Win': {'open': 'system'},
 }
 
 
@@ -213,11 +215,12 @@ class Lang:
         if not name or name in self.imported:
             return
         from .stream import home_dir
-        for d in (os.path.join(home_dir(), 'modules'), self.s.programs_dir(), os.path.join(home_dir(), 'components')):
+        for d in (os.path.join(home_dir(), 'modules'), self.s.programs_dir(), os.path.join(home_dir(), 'components'), os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ide')):
             p = os.path.join(d, name + '.kb')
             if os.path.exists(p):
                 self.imported.add(name)
-                src = open(p).read()
+                with open(p) as fh:
+                    src = fh.read()
                 from kaleb.parser import parse
                 prev = self.s._loading_file
                 self.s._loading_file = p

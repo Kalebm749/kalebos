@@ -1,0 +1,266 @@
+// KalebOS IDE, part 2: the text buffer. Immutable: every edit returns a new Ed, so undo is just keeping the old one.
+
+case class Ed(path: String, lines: List[String], row: Int, col: Int, ar: Int, ac: Int, top: Int, left: Int,
+              undo: List[(List[String], Int, Int)], redo: List[(List[String], Int, Int)], saved: String, kind: String, ver: Int)
+
+def edNew(path: String, text: String): Ed = {
+  val ls = if (text == "") List("") else text.split("\n").toList
+  Ed(path, ls, 0, 0, -1, -1, 0, 0, List(), List(), text, "", 0)
+}
+
+def edText(e: Ed): String = e.lines.mkString("\n")
+def edDirty(e: Ed): Boolean = edText(e) != e.saved
+def edLine(e: Ed): String = e.lines(e.row)
+def hasSel(e: Ed): Boolean = e.ar >= 0 && (e.ar != e.row || e.ac != e.col)
+
+// selection as ordered ((r1,c1),(r2,c2))
+def selRange(e: Ed): ((Int, Int), (Int, Int)) = {
+  if (e.ar < e.row || (e.ar == e.row && e.ac <= e.col)) ((e.ar, e.ac), (e.row, e.col)) else ((e.row, e.col), (e.ar, e.ac))
+}
+
+def selText(e: Ed): String = {
+  if (!hasSel(e)) ""
+  else {
+    val ((r1, c1), (r2, c2)) = selRange(e)
+    if (r1 == r2) e.lines(r1).slice(c1, c2)
+    else (List(e.lines(r1).drop(c1)) ++ e.lines.slice(r1 + 1, r2) ++ List(e.lines(r2).take(c2))).mkString("\n")
+  }
+}
+
+// record an undo point unless we are still typing in the same run
+def edPush(e: Ed, kind: String): Ed = {
+  if (kind == "type" && e.kind == "type") e.copy(redo = List())
+  else e.copy(undo = ((e.lines, e.row, e.col) :: e.undo).take(300), redo = List(), kind = kind)
+}
+
+def edClearSel(e: Ed): Ed = e.copy(ar = -1, ac = -1)
+
+def edDeleteSel(e: Ed): Ed = {
+  if (!hasSel(e)) e
+  else {
+    val ((r1, c1), (r2, c2)) = selRange(e)
+    val merged = e.lines(r1).take(c1) + e.lines(r2).drop(c2)
+    e.copy(lines = e.lines.take(r1) ++ List(merged) ++ e.lines.drop(r2 + 1), row = r1, col = c1, ar = -1, ac = -1)
+  }
+}
+
+def edInsert(e0: Ed, s: String, kind: String): Ed = {
+  val e1 = edPush(e0, if (hasSel(e0)) "replace" else kind)
+  val e = edDeleteSel(e1)
+  val parts = s.split("\n", -1).toList
+  val line = e.lines(e.row)
+  val before = line.take(e.col)
+  val after = line.drop(e.col)
+  if (parts.length == 1) {
+    e.copy(lines = e.lines.updated(e.row, before + s + after), col = e.col + s.length, ver = e.ver + 1)
+  } else {
+    val first = before + parts.head
+    val last = parts.last + after
+    val mid = parts.slice(1, parts.length - 1)
+    e.copy(lines = e.lines.take(e.row) ++ List(first) ++ mid ++ List(last) ++ e.lines.drop(e.row + 1),
+           row = e.row + parts.length - 1, col = parts.last.length, ver = e.ver + 1)
+  }
+}
+
+def edNewline(e: Ed): Ed = {
+  val line = edLine(e).take(e.col)
+  val ind = lead(edLine(e))
+  val more = if (line.trim.endsWith("{") || line.trim.endsWith("(") || line.trim.endsWith("=>") || line.trim.endsWith("=")) 2 else 0
+  val e2 = edInsert(e, "\n" + rep(" ", ind + more), "newline")
+  // between a freshly opened { and its closing }, put the } on its own line
+  val rest = e2.lines(e2.row).drop(e2.col)
+  if (more == 2 && rest.startsWith("}")) {
+    val trimmed = e2.lines(e2.row).take(e2.col)
+    e2.copy(lines = e2.lines.updated(e2.row, trimmed).take(e2.row + 1) ++ List(rep(" ", ind) + rest) ++ e2.lines.drop(e2.row + 1))
+  } else e2
+}
+
+def edBackspace(e0: Ed): Ed = {
+  if (hasSel(e0)) edDeleteSel(edPush(e0, "delete")).copy(ver = e0.ver + 1)
+  else if (e0.col > 0) {
+    val e = edPush(e0, "bs")
+    val line = e.lines(e.row)
+    // delete a pair like () or "" when the cursor is between them
+    val pair = e.col < line.length && ((line.charAt(e.col - 1) == "(" && line.charAt(e.col) == ")") || (line.charAt(e.col - 1) == "{" && line.charAt(e.col) == "}") || (line.charAt(e.col - 1) == "\"" && line.charAt(e.col) == "\""))
+    val n = if (line.take(e.col).trim == "" && e.col >= 2) 2 else 1
+    if (pair) e.copy(lines = e.lines.updated(e.row, line.take(e.col - 1) + line.drop(e.col + 1)), col = e.col - 1, ver = e.ver + 1)
+    else e.copy(lines = e.lines.updated(e.row, line.take(e.col - n) + line.drop(e.col)), col = e.col - n, ver = e.ver + 1)
+  } else if (e0.row > 0) {
+    val e = edPush(e0, "bs")
+    val prev = e.lines(e.row - 1)
+    e.copy(lines = e.lines.take(e.row - 1) ++ List(prev + e.lines(e.row)) ++ e.lines.drop(e.row + 1), row = e.row - 1, col = prev.length, ver = e.ver + 1)
+  } else e0
+}
+
+def edDelete(e0: Ed): Ed = {
+  if (hasSel(e0)) edDeleteSel(edPush(e0, "delete")).copy(ver = e0.ver + 1)
+  else {
+    val line = edLine(e0)
+    if (e0.col < line.length) {
+      val e = edPush(e0, "del")
+      e.copy(lines = e.lines.updated(e.row, line.take(e.col) + line.drop(e.col + 1)), ver = e.ver + 1)
+    } else if (e0.row < e0.lines.length - 1) {
+      val e = edPush(e0, "del")
+      e.copy(lines = e.lines.take(e.row) ++ List(line + e.lines(e.row + 1)) ++ e.lines.drop(e.row + 2), ver = e.ver + 1)
+    } else e0
+  }
+}
+
+// movement; extend = shift is held (grow the selection)
+def edMoveTo(e: Ed, r: Int, c: Int, extend: Boolean): Ed = {
+  val row = clamp(r, 0, e.lines.length - 1)
+  val col = clamp(c, 0, e.lines(row).length)
+  val anchorR = if (extend) (if (e.ar >= 0) e.ar else e.row) else -1
+  val anchorC = if (extend) (if (e.ar >= 0) e.ac else e.col) else -1
+  e.copy(row = row, col = col, ar = anchorR, ac = anchorC, kind = if (e.kind == "type") "move" else e.kind)
+}
+
+def edLeft(e: Ed, ext: Boolean): Ed =
+  if (hasSel(e) && !ext) { val ((r, c), x) = selRange(e); edMoveTo(e, r, c, false) }
+  else if (e.col > 0) edMoveTo(e, e.row, e.col - 1, ext)
+  else if (e.row > 0) edMoveTo(e, e.row - 1, e.lines(e.row - 1).length, ext)
+  else e
+
+def edRight(e: Ed, ext: Boolean): Ed =
+  if (hasSel(e) && !ext) { val (x, (r, c)) = selRange(e); edMoveTo(e, r, c, false) }
+  else if (e.col < edLine(e).length) edMoveTo(e, e.row, e.col + 1, ext)
+  else if (e.row < e.lines.length - 1) edMoveTo(e, e.row + 1, 0, ext)
+  else e
+
+def edWordLeft(e: Ed, ext: Boolean): Ed = {
+  var r = e.row
+  var c = e.col
+  if (c == 0 && r > 0) { r = r - 1; c = e.lines(r).length }
+  else {
+    val line = e.lines(r)
+    while (c > 0 && !isWordChar(line.charAt(c - 1))) { c = c - 1 }
+    while (c > 0 && isWordChar(line.charAt(c - 1))) { c = c - 1 }
+  }
+  edMoveTo(e, r, c, ext)
+}
+
+def edWordRight(e: Ed, ext: Boolean): Ed = {
+  var r = e.row
+  var c = e.col
+  val line = e.lines(r)
+  if (c >= line.length && r < e.lines.length - 1) { r = r + 1; c = 0 }
+  else {
+    while (c < line.length && !isWordChar(line.charAt(c))) { c = c + 1 }
+    while (c < line.length && isWordChar(line.charAt(c))) { c = c + 1 }
+  }
+  edMoveTo(e, r, c, ext)
+}
+
+def edHome(e: Ed, ext: Boolean): Ed = {
+  val ind = lead(edLine(e))
+  edMoveTo(e, e.row, if (e.col == ind || e.col == 0 && ind == 0) 0 else ind, ext)
+}
+
+// keep the cursor on screen
+def edReveal(e: Ed, rows: Int, cols: Int): Ed = {
+  val top = if (e.row < e.top) e.row else if (e.row >= e.top + rows) e.row - rows + 1 else e.top
+  val left = if (e.col < e.left) e.col else if (e.col >= e.left + cols - 1) e.col - cols + 2 else e.left
+  e.copy(top = Math.max(0, top), left = Math.max(0, left))
+}
+
+def edUndo(e: Ed): Ed = e.undo match {
+  case (ls, r, c) :: rest => e.copy(lines = ls, row = r, col = c, ar = -1, ac = -1, undo = rest, redo = ((e.lines, e.row, e.col) :: e.redo), kind = "undo", ver = e.ver + 1)
+  case Nil => e
+}
+
+def edRedo(e: Ed): Ed = e.redo match {
+  case (ls, r, c) :: rest => e.copy(lines = ls, row = r, col = c, ar = -1, ac = -1, redo = rest, undo = ((e.lines, e.row, e.col) :: e.undo), kind = "redo", ver = e.ver + 1)
+  case Nil => e
+}
+
+def edSelectAll(e: Ed): Ed = e.copy(ar = 0, ac = 0, row = e.lines.length - 1, col = e.lines.last.length)
+
+def edGoto(e: Ed, line: Int): Ed = edMoveTo(e, line - 1, 0, false)
+
+// duplicate current line
+def edDup(e0: Ed): Ed = {
+  val e = edPush(e0, "dup")
+  e.copy(lines = e.lines.take(e.row + 1) ++ List(e.lines(e.row)) ++ e.lines.drop(e.row + 1), row = e.row + 1, ver = e.ver + 1)
+}
+
+// move the current line up (-1) or down (+1)
+def edMoveLine(e0: Ed, d: Int): Ed = {
+  val j = e0.row + d
+  if (j < 0 || j >= e0.lines.length) e0
+  else {
+    val e = edPush(e0, "moveline")
+    val a = e.lines(e.row)
+    val b = e.lines(j)
+    e.copy(lines = e.lines.updated(e.row, b).updated(j, a), row = j, ver = e.ver + 1)
+  }
+}
+
+// comment or uncomment the selected lines (or the current one)
+def edToggleComment(e0: Ed): Ed = {
+  val e = edPush(e0, "comment")
+  val ((r1, c1), (r2, c2)) = if (hasSel(e)) selRange(e) else ((e.row, 0), (e.row, 0))
+  val span = e.lines.slice(r1, r2 + 1)
+  val allOn = span.forall(l => l.trim == "" || l.trim.startsWith("//"))
+  val changed = span.map(l =>
+    if (l.trim == "") l
+    else if (allOn) { val i = l.indexOf("//"); l.take(i) + (if (l.drop(i + 2).startsWith(" ")) l.drop(i + 3) else l.drop(i + 2)) }
+    else rep(" ", lead(l)) + "// " + l.drop(lead(l)))
+  e.copy(lines = e.lines.take(r1) ++ changed ++ e.lines.drop(r2 + 1), col = clamp(e.col, 0, changed(Math.min(changed.length - 1, e.row - r1)).length), ver = e.ver + 1)
+}
+
+// indent / dedent the selection
+def edIndent(e0: Ed, back: Boolean): Ed = {
+  val e = edPush(e0, "indent")
+  val ((r1, c1), (r2, c2)) = if (hasSel(e)) selRange(e) else ((e.row, 0), (e.row, 0))
+  val span = e.lines.slice(r1, r2 + 1)
+  val changed = span.map(l => if (back) l.drop(Math.min(2, lead(l))) else (if (l == "") l else "  " + l))
+  e.copy(lines = e.lines.take(r1) ++ changed ++ e.lines.drop(r2 + 1), col = Math.max(0, e.col + (if (back) -2 else 2)), ver = e.ver + 1)
+}
+
+// type a character: auto-close brackets and quotes, and skip over a closing one that is already there
+def edType(e: Ed, ch: String): Ed = {
+  val line = edLine(e)
+  val next = if (e.col < line.length) line.charAt(e.col) else ""
+  if ((ch == ")" || ch == "}" || ch == "]" || ch == "\"") && next == ch && !hasSel(e)) edMoveTo(e, e.row, e.col + 1, false)
+  else if (ch == "(" || ch == "{" || ch == "[" || (ch == "\"" && !(e.col > 0 && isWordChar(line.charAt(e.col - 1))))) {
+    val close = if (ch == "(") ")" else if (ch == "{") "}" else if (ch == "[") "]" else "\""
+    if (hasSel(e)) {
+      val t = selText(e)
+      val e2 = edInsert(e, ch + t + close, "wrap")
+      e2.copy(col = e2.col - 1)
+    } else if (next == "" || next == " " || next == ")" || next == "}" || next == "]" || next == ",") {
+      val e2 = edInsert(e, ch + close, "type")
+      e2.copy(col = e2.col - 1)
+    } else edInsert(e, ch, "type")
+  } else edInsert(e, ch, "type")
+}
+
+// bracket matching: the (row, col) of the partner of the bracket at/before the cursor, or (-1, -1)
+def edMatch(e: Ed): (Int, Int) = {
+  val line = edLine(e)
+  val at = if (e.col < line.length && "(){}[]".contains(line.charAt(e.col))) e.col else if (e.col > 0 && "(){}[]".contains(line.charAt(e.col - 1))) e.col - 1 else -1
+  if (at < 0) (-1, -1)
+  else {
+    val ch = line.charAt(at)
+    val open = "({[".contains(ch)
+    val partner = if (ch == "(") ")" else if (ch == ")") "(" else if (ch == "{") "}" else if (ch == "}") "{" else if (ch == "[") "]" else "["
+    var depth = 0
+    var r = e.row
+    var c = at
+    var found = (-1, -1)
+    var steps = 0
+    while (found._1 < 0 && r >= 0 && r < e.lines.length && steps < 6000) {
+      val l = e.lines(r)
+      while (found._1 < 0 && c >= 0 && c < l.length) {
+        val x = l.charAt(c)
+        if (x == ch) { depth = depth + 1 }
+        else if (x == partner) { depth = depth - 1; if (depth == 0) { found = (r, c) } }
+        c = if (open) c + 1 else c - 1
+        steps = steps + 1
+      }
+      r = if (open) r + 1 else r - 1
+      c = if (open) 0 else (if (r >= 0 && r < e.lines.length) e.lines(r).length - 1 else 0)
+    }
+    found
+  }
+}

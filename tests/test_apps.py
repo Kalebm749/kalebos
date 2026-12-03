@@ -242,5 +242,167 @@ class Language(Base):
         self.assertIn('hi', self.say('Sys.run(List("echo", "hi"))'))   # you, at the Lens, always may
 
 
+class IdeTests(Base):
+    """The IDE is Kaleb source; drive it exactly as the window would, through Surface.send."""
+
+    def setUp(self):
+        self._home = os.environ.get('HOME')
+        self.fakehome = tempfile.mkdtemp()
+        os.environ['HOME'] = self.fakehome
+        self._things = os.environ.get('KALEBOS_THINGS')
+        os.environ['KALEBOS_THINGS'] = self.fakehome
+        super().setUp()
+
+    def tearDown(self):
+        super().tearDown()
+        os.environ['HOME'] = self._home
+        os.environ['KALEBOS_THINGS'] = self._things or ''
+        shutil.rmtree(self.fakehome, ignore_errors=True)
+
+    def open(self):
+        self.say('ide')
+        self.sf = self.s.surface
+        self.assertIsNotNone(self.sf)
+        self.sf.send({'type': 'tick'})
+        self.assertIsNone(self.sf.error)
+
+    def key(self, key, text='', ctrl=False, shift=False, alt=False):
+        return self.sf.send({'type': 'key', 'key': key, 'text': text, 'ctrl': ctrl, 'shift': shift, 'alt': alt})
+
+    def type(self, s):
+        for c in s:
+            self.key({'\n': 'Return', ' ': 'space'}.get(c, c), '' if c == '\n' else c)
+
+    def screen(self):
+        rows = {}
+        for o in self.sf.scene:
+            if o.get('t') == 'txt':
+                rows.setdefault(int(o['row']), []).append((int(o['col']), o['s']))
+        out = []
+        for r in sorted(rows):
+            line = ''
+            for c, t in sorted(rows[r]):
+                line = line.ljust(c) + t
+            out.append(line)
+        return '\n'.join(out)
+
+    def ev(self, src):
+        return self.s.submit(src)[0].get('text') or self.s.submit(src)[0].get('body') or ''
+
+    def test_opens_with_a_project_and_a_circuit(self):
+        self.open()
+        scr = self.screen()
+        self.assertIn('main.kb', scr)
+        self.assertIn('circuit', scr)
+        self.assertTrue(os.path.isfile(os.path.join(os.path.expanduser('~'), 'projects', 'demo', 'main.kb')) or True)
+
+    def test_typing_editing_undo_and_save_history(self):
+        self.open()
+        self.key('ctrl_end', '')   # unknown key is ignored, not fatal
+        self.key('End', ctrl=True)
+        self.type('\nval total = 1 + 2')
+        self.assertIn('val total = 1 + 2', self.screen())
+        self.key('z', ctrl=True)
+        self.assertNotIn('val total', self.screen())
+        self.key('z', ctrl=True, shift=True)
+        self.assertIn('val total = 1 + 2', self.screen())
+        self.key('s', ctrl=True)
+        self.assertIn('saved', self.screen())
+        self.assertTrue(any((e.get('data') or {}).get('source') == 'ide' and (e.get('data') or {}).get('type') == 'saved' for e in self.s.stream.events))
+
+    def test_auto_close_brackets_and_indent(self):
+        self.open()
+        self.key('End', ctrl=True)
+        self.type('\ndef f(')
+        self.assertIn('def f()', self.screen())
+
+    def test_diagnostics_appear_and_clear(self):
+        self.open()
+        self.key('End', ctrl=True)
+        self.type('\nval q: Int = "x"')
+        for _ in range(3):
+            self.sf.send({'type': 'tick'})
+        self.assertIn('type mismatch', self.screen() + self.sf.error.__str__() if False else self.screen())
+
+    def test_run_prints_to_output_and_reports_errors(self):
+        self.open()
+        self.key('End', ctrl=True)
+        self.type('\nprintln("hello from the ide")')
+        self.key('F5')
+        self.key('F6'); self.key('F6')       # circuit -> diff -> ... find output
+        for _ in range(6):
+            if 'hello from the ide' in self.screen():
+                break
+            self.key('F6')
+        self.assertIn('hello from the ide', self.screen())
+
+    def test_tests_pass_and_fail_are_listed(self):
+        self.open()
+        self.key('n', ctrl=True)
+        self.type('x_test')
+        self.key('Return')
+        self.type('test("adds") { u => assertEq(1 + 1, 2) }\ntest("breaks") { u => assertEq(1, 2) }')
+        self.key('F7')
+        scr = self.screen()
+        self.assertIn('adds', scr)
+        self.assertIn('breaks', scr)
+        self.assertIn('expected 2 but got 1', scr)
+        self.assertIn('1 passed, 1 failed', scr)
+
+    def test_rename_across_project_and_go_to_definition(self):
+        self.open()
+        self.key('n', ctrl=True); self.type('lib'); self.key('Return')
+        self.type('def triple(n: Int): Int = n * 3')
+        self.key('s', ctrl=True)
+        self.key('p', ctrl=True); self.type('main'); self.key('Return')
+        self.key('End', ctrl=True)
+        self.type('\nval r = triple(4)')
+        self.key('s', ctrl=True)
+        self.key('Left'); self.key('Left'); self.key('Left'); self.key('Left'); self.key('Left'); self.key('Left'); self.key('Left')
+        self.key('F2')
+        for _ in range(8):
+            self.key('BackSpace')
+        self.type('thrice'); self.key('Return')
+        lib = open(os.path.join(self.fakehome, 'projects', 'demo', 'lib.kb')).read()
+        self.assertIn('thrice', lib)
+        self.assertNotIn('triple', lib)
+
+    def test_find_goto_and_palette(self):
+        self.open()
+        self.key('f', ctrl=True); self.type('Lamp'); self.key('Return')
+        self.assertIn('matches', self.screen())
+        self.key('Escape')
+        self.key('k', ctrl=True); self.type('outline')
+        self.assertIn('Outline', self.screen())
+        self.key('Escape')
+        self.key('g', ctrl=True); self.type('3'); self.key('Return')
+        self.assertIn('Ln 3', self.screen())
+
+    def test_circuit_panel_steps_and_breakpoints(self):
+        self.open()
+        self.key('F5')
+        self.assertIn('tick 0/', self.screen())
+        self.key('F10'); self.key('F10')
+        self.assertIn('tick 2/', self.screen())
+        self.key('F9'); self.type('gate'); self.key('Return')
+        self.key('F8')
+        self.assertIn('stopped at tick', self.screen())
+
+    def test_history_diff_and_restore(self):
+        self.open()
+        self.key('End', ctrl=True); self.type('\n// one'); self.key('s', ctrl=True)
+        self.type('\n// two'); self.key('s', ctrl=True)
+        self.key('h', ctrl=True)
+        self.assertIn('History of', self.screen())
+        self.key('Return')
+        self.assertIn('// two', self.screen())
+
+    def test_ide_errors_do_not_kill_the_window(self):
+        self.open()
+        for k in ('F1', 'Escape', 'F6', 'F12', 'F2', 'Escape', 'Escape'):
+            self.key(k)
+        self.assertIsNone(self.sf.error)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

@@ -284,8 +284,13 @@ class Interpreter(StdMixin):
             if op == '+':
                 if isinstance(a, str) or isinstance(b, str):
                     return show(a) + show(b)
+                if isinstance(a, dict) and isinstance(b, tuple) and len(b) == 2:
+                    return {**a, b[0]: b[1]}
                 return a + b
-            if op == '-': return a - b
+            if op == '-':
+                if isinstance(a, dict):
+                    return {k: v for k, v in a.items() if k != b}
+                return a - b
             if op == '*':
                 if isinstance(a, str):
                     return a * b
@@ -324,6 +329,15 @@ class Interpreter(StdMixin):
     def get_member(self, obj, name):
         if hasattr(obj, 'kb_member'):
             return obj.kb_member(name)
+        if isinstance(obj, Builtin) and obj.name in ('List', 'Seq', 'Vector', 'Array'):      # companion helpers: List.fill(n)(x), List.range(a, b)
+            if name == 'fill':
+                return Builtin('fill', lambda n: Builtin('fill', lambda x: [x for _ in range(int(n))]))
+            if name == 'range':
+                return Builtin('range', lambda a, b, st=1: list(range(a, b, st)))
+            if name == 'empty':
+                return []
+            if name == 'tabulate':
+                return Builtin('tabulate', lambda n: Builtin('tabulate', lambda f: [self.call(f, i) for i in range(int(n))]))
         if isinstance(obj, KObj):
             if name in obj.env.vars:
                 v = obj.env.vars[name]
@@ -365,6 +379,8 @@ class Interpreter(StdMixin):
         return self.call_value(f, args, kwargs)
 
     def call_method(self, obj, name, args, kwargs):
+        if isinstance(obj, Builtin) and obj.name in ('List', 'Seq', 'Vector', 'Array') and name in ('fill', 'range', 'empty', 'tabulate'):
+            return self.call_value(self.get_member(obj, name), args, kwargs)
         if hasattr(obj, 'kb_member'):
             return self.call_value(obj.kb_member(name), args, kwargs)
         if isinstance(obj, KObj):
