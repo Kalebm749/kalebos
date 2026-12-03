@@ -10,7 +10,7 @@
 - **Authorization**: `Session.require`, `GUARDS` over privileged host calls, background code runs as its program; every decision is audited.
 
 ### The Kaleb IDE (`ide`)
-- An IDE written in Kaleb (`src/kalebos/ide/*.kb`, about 1,500 lines): projects, tabs, editor with highlighting, undo, auto-indent, brackets, find, completion, go to definition, references, project-wide rename,
+- An IDE written in Kaleb (`src/kalebos/ide/*.kb`, about 1,400 lines): projects, tabs, editor with highlighting, undo, auto-indent, brackets, find, completion, go to definition, references, project-wide rename,
   live diagnostics, run, tests, a circuit debugger (tick stepping, breakpoints, scope), and per-file history stored as Stream events. See [docs/IDE.md](docs/IDE.md).
 - New generic host API for such programs: `Win` (windows drawn from Kaleb scenes, clipboard), `Files`, `Text`, `Kaleb.exec/scratch/load/jobs/modules`, `Stream.publish`; map `+`/`-`, more list/string methods.
 - Limitations: one editor pane, no drag-and-drop circuit canvas, regex-based (not semantic) code intelligence, no line stepper.
