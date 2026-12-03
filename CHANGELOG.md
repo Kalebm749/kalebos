@@ -2,6 +2,8 @@
 
 ## 0.3.0
 
+**Faster interpreter.** `src/kaleb/compiler.py` compiles the AST to cached Python closures (no per-node dispatch, numeric fast paths, exception-free tail `return`, inlined calls). Measured with `tests/bench.py`: recursive fib 2.8x, while loops 3x, loops with `return` 3x; the full test suite went from 55 s to 43 s. Semantics are unchanged: uncommon nodes fall back to the original `e_*` methods, and the self-hosting differential tests still pass.
+
 IDE in Kaleb, self-hosted Kaleb, 33 examples, VERSION file, boot self-test, CI/release workflows, `.deb`, `update`.
 
 ### Imperial Expansion (after 0.1)

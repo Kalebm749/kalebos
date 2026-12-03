@@ -9,14 +9,16 @@ from .values import (Env, KFunc, Builtin, Prop, HostModule, BoundMethod, KClass,
                      KSome, NONE, KExc, KalebThrow, ReturnEx, show)
 from .stdlib import StdMixin
 from . import circuit as C
+from .compiler import CompMixin
 
 
-class Interpreter(StdMixin):
+class Interpreter(CompMixin, StdMixin):
     def __init__(self, out=None):
         V.INTERP = self
         self.out = out or sys.stdout.write
         self.globals = Env()
-        self._disp = {}
+        self._cc = {}
+        self._keep = []
         self.install_builtins()
         C.install(self)
         from . import meta
@@ -65,12 +67,6 @@ class Interpreter(StdMixin):
         return self.call_value(f, list(args), {})
 
     # ---------- evaluation ----------
-    def ev(self, n, env):
-        h = self._disp.get(n[0])
-        if h is None:
-            h = self._disp[n[0]] = getattr(self, 'e_' + n[0])
-        return h(n, env)
-
     def e_nop(self, n, env): return None
     def e_hostcall(self, n, env): return self.call_value(n[1], [], {})
     def e_num(self, n, env): return n[1]
@@ -432,28 +428,6 @@ class Interpreter(StdMixin):
         if callable(f):
             return f(*args)
         raise KalebError(f'not callable: {show(f)}')
-
-    def call_func(self, f, args, kwargs):
-        params = f.params or []
-        if len(params) > 1 and len(args) == 1 and isinstance(args[0], tuple) \
-                and len(args[0]) == len(params):
-            args = list(args[0])
-        env = Env(f.env)
-        for i, (name, default) in enumerate(params):
-            if i < len(args):
-                env.define(name, args[i])
-            elif name in kwargs:
-                env.define(name, kwargs[name])
-            elif default is not None:
-                env.define(name, self.ev(default, env))
-            else:
-                raise KalebError(f'missing argument {name} in call to {f.name or "<lambda>"}')
-        if len(args) > len(params):
-            raise KalebError(f'too many arguments for {f.name or "<lambda>"}')
-        try:
-            return self.ev(f.body, env)
-        except ReturnEx as r:
-            return r.value
 
     # ---------- classes ----------
     def instantiate(self, cls, args, kwargs):

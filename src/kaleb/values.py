@@ -51,6 +51,8 @@ class KFunc:
     def __init__(self, name, params, body, env):
         self.name, self.params, self.body, self.env = name, params, body, env
         self.nullary = params is None and name is not None
+        self.simple = params is not None and all(d is None for _, d in params)
+        self.cb = None
 
 
 class Builtin:
