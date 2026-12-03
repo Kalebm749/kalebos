@@ -13,8 +13,8 @@ intent(List("install {pkgs}", "get {pkgs}"), "install <package> - install softwa
     case None =>
       if (ps.isEmpty || ps.exists(p => !goodName(p))) "Package names use only a-z 0-9 + - ."
       else {
-        Sys.job("install " + ps.mkString(" "),
-          List(List("apt-get", "update"), List("apt-get", "install", "-y") ++ ps))
+        Sys.pkgJob("install " + ps.mkString(" "),
+          List(List("apt-get", "update"), List("apt-get", "install", "-y") ++ ps), "install", ps)
         Card("Installing " + ps.mkString(", "), "Working in the background. I'll tell you here when it's done.\nUse it from the bar with:  sh <program>")
       }
   }
@@ -24,7 +24,7 @@ intent(List("remove {pkgs}", "uninstall {pkgs}"), "remove <package> - uninstall 
   val ps = names(pkgs)
   if (ps.isEmpty || ps.exists(p => !goodName(p))) "Package names use only a-z 0-9 + - ."
   else {
-    Sys.job("remove " + ps.mkString(" "), List(List("apt-get", "remove", "-y") ++ ps))
+    Sys.pkgJob("remove " + ps.mkString(" "), List(List("apt-get", "remove", "-y") ++ ps), "remove", ps)
     Card("Removing " + ps.mkString(", "), "Working in the background.")
   }
 }
@@ -75,3 +75,7 @@ intent(List("software", "my software", "installed"), "software - what you've ins
   val pk = out.split("\n").toList.filter(_.nonEmpty).sorted
   Card(s"${pk.size} packages chosen", pk.take(60).mkString("  "))
 }
+
+intent(List("undo install", "undo last install"), "undo install - remove what you last installed") { _x => Pkgs.undoInstall }
+intent(List("restore packages", "sync packages", "rewind packages"), "restore packages - make the installed software match the timeline cursor") { _x => Pkgs.restore }
+intent(List("packages plan", "packages diff"), "packages plan - what restore packages would change") { _x => Pkgs.plan }

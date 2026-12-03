@@ -11,7 +11,7 @@ import threading
 import time
 
 # kinds that are part of the machinery and never need the "past is read-only" check
-SYSTEM_KINDS = {'said', 'result', 'system', 'branch', 'switch', 'rewind'}
+SYSTEM_KINDS = {'said', 'result', 'system', 'branch', 'switch', 'rewind', 'pkg'}
 # kinds that `undo` may void
 ID_SYSTEM = SYSTEM_KINDS | {'void', 'done'}  # these get negative ids; user-facing objects get 1, 2, 3...
 VOIDABLE = {'note', 'task', 'done', 'clip', 'circuit'}

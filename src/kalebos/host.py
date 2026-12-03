@@ -375,6 +375,7 @@ def install(interp, session):
         'runOk': Builtin('runOk', lambda args, t=20: run_args(args, t)[0] == 0),
         'priv': Builtin('priv', priv),
         'job': Builtin('job', lambda label, steps: session.start_job(label, steps)),
+        'pkgJob': Builtin('pkgJob', lambda label, steps, op, pkgs: session.start_job(label, steps, {'op': str(op), 'pkgs': [str(p) for p in pkgs]})),
         'online': Prop(is_online),
         'isRoot': Prop(lambda: os.geteuid() == 0),
         'read': Builtin('read', read),
@@ -431,8 +432,9 @@ def install(interp, session):
     interp.register('Table', Builtin('Table', lambda h, r: Table(h, r)))
     interp.register('Bars', Builtin('Bars', lambda r: Bars(r)))
     interp.register('intent', Builtin('intent', session.define_intent))
-    from . import things
+    from . import things, pkgs
     things.install(interp, session)
+    pkgs.install(interp, session)
     from kaleb.circuit import Circuit
 
     def find_circuit(name):

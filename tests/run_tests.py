@@ -257,6 +257,22 @@ class OS(unittest.TestCase):
         self.assertEqual(open(os.path.join(td, 'a.txt')).read(), 'one\n')
         self.assertIn('outside', self.say('show /etc/passwd'))
 
+    def test_packages_follow_the_timeline(self):
+        import time
+        from kalebos import pkgs
+        st = self.s.stream
+        st.emit('pkg', 'install htop', data={'op': 'install', 'pkgs': ['htop']}, force=True)
+        time.sleep(0.05)
+        mid = time.time()
+        time.sleep(0.05)
+        st.emit('pkg', 'install tree', data={'op': 'install', 'pkgs': ['tree']}, force=True)
+        self.assertEqual(self.s._pkg_compute({'htop', 'tree'}), ([], []))          # live: all matches
+        st.rewind_to(mid)                                                           # the Tide parked before `tree`
+        self.assertEqual(self.s._pkg_compute({'htop', 'tree'}), ([], ['tree']))     # so tree should go
+        self.assertEqual(self.s._pkg_compute({'tree'}), (['htop'], ['tree']))
+        st.now()
+        self.assertEqual(pkgs.state_from(st.events and [e for e in st.events if e['kind'] == 'pkg']), {'htop', 'tree'})
+
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))
 

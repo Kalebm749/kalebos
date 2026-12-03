@@ -187,7 +187,7 @@ class Session:
         return name
 
     # ---- background jobs (installs, upgrades ...) ----
-    def start_job(self, label, steps):
+    def start_job(self, label, steps, record=None):
         steps = [[str(a) for a in s] for s in steps]
         job = {'label': label, 'state': 'running', 'started': __import__('time').time()}
         with self.job_lock:
@@ -202,6 +202,8 @@ class Session:
                     ok, tail = False, '\n'.join(out.splitlines()[-4:])
                     break
             job['state'] = 'done' if ok else 'failed'
+            if ok and record:
+                self.stream.emit('pkg', label, data=record, force=True)      # the install is now part of the timeline
             msg = f'\u2713 {label}' if ok else f'\u2717 {label} failed\n{tail}'
             self.stream.emit('system', msg, force=True)
 
