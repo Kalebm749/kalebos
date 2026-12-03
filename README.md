@@ -44,6 +44,23 @@ forest-green glass, a dusk sky fading to red. Themes: `aero` (default), `copper`
 **Software:** `install <pkg>`, `remove <pkg>`, `apps <word>` (search), `update`, `upgrade`, `software`.
 Installs run in the background and the Stream tells you when they finish. Packages come from the Debian archive (apt).
 
+## Applications and interaction
+
+There is no menu. Say `apps`, or ask for what you want: `find app wifi`. Fourteen native applications share the Stream (see [docs/APPS.md](docs/APPS.md)):
+
+| | |
+|---|---|
+| **Mentat** maths, data, diagnostics | **Oracle** branches, what-if, promote/discard |
+| **Archives** search, relations, `map` | **Spice** resource ledger, budgets, priorities |
+| **CHOAM** software over APT, rollback | **Prescience** forecasts and anomalies, with evidence |
+| **Guild** network, diagnose, Wi-Fi, SSH | **Houses** permissions, audit, real sandboxes |
+| **Codex** hardware, services, backups | **Observatory** charts, dashboards, `watch` |
+| **Workshop** circuit designer, debug, docs | **Sietch** notes, tasks, projects |
+| **Tide** zoom, select, compare, restore | **Planner** `plan a, then b` |
+
+Kaleb programs can react (`on("pkg.*") {...}`, `every(60) {...}`) and call every app (`Spice.resources`, `Guild.connections`, `Tide.branch`, ...);
+background code needs permissions from Houses. See [docs/LANGUAGE.md](docs/LANGUAGE.md), [docs/EVENTS.md](docs/EVENTS.md), [CHANGELOG.md](CHANGELOG.md).
+
 ## Layout
 
 | path | what |
@@ -55,7 +72,8 @@ Installs run in the background and the Stream tells you when they finish. Packag
 | `src/kalebos/intents/*.kb` | the built-in commands, written in Kaleb |
 | `src/kalebos/gui.py`, `themes.py` | the graphical shell (Tk, runs directly on a bare X server), Aero themes |
 | `build/` | live-build config + `build.sh` that produces the bootable ISO |
-| `tests/run_tests.py` | language + OS tests |
+| `src/kalebos/apps/` | the fourteen applications and their framework |
+| `tests/` | `run_tests.py` (language + OS) and `test_apps.py` (applications, bus, permissions) |
 
 ## Build the ISO
 
