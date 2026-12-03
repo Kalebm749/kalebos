@@ -53,8 +53,8 @@ class Chart(View):
     """A time series (or categorical bars) the GUI draws as a real chart; a sparkline in plain text."""
     kind = 'chart'
 
-    def __init__(self, title, series, unit='', labels=None, style='line', note=''):
-        self.title, self.unit, self.style, self.note = show(title), unit, style, note
+    def __init__(self, title, series, unit='', labels=None, style='line', note='', live=None):
+        self.title, self.unit, self.style, self.note, self.live = show(title), unit, style, note, live
         self.series = [{'name': str(n), 'pts': [float(v) for v in pts]} for n, pts in series]
         self.labels = [show(x) for x in (labels or [])]
 
@@ -69,7 +69,7 @@ class Chart(View):
 
     def to_dict(self):
         return {'kind': 'chart', 'title': self.title, 'series': self.series, 'unit': self.unit, 'labels': self.labels,
-                'style': self.style, 'note': self.note, 'body': self.spark()}
+                'style': self.style, 'note': self.note, 'body': self.spark(), 'live': self.live}
 
 
 class Table(View):

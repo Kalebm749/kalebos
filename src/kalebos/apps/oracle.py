@@ -44,8 +44,8 @@ class App(NativeApp):
         return f"Back on '{b}'."
 
     # ---- derived state of a branch ----
-    def facts(self, branch):
-        evs = self.stream.visible(branch, None)
+    def facts(self, branch, cursor=None):
+        evs = self.stream.visible(branch, cursor)
         void = self.stream.voided(evs)
         done = {e['ref'] for e in evs if e['kind'] == 'done'}
         from ..pkgs import state_from

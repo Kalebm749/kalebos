@@ -159,6 +159,14 @@ class App(NativeApp):
         d = self.dashes()
         return Table(['dashboard', 'panels'], [[k, ', '.join(v)] for k, v in d.items()]) if d else Card('No dashboards', 'dashboard add home cpu   (panels: ' + ', '.join(PANELS) + ', circuit <name>, stream <kind>)')
 
+    def watch(self, spec):
+        """A live surface: the same chart, but the GUI redraws it with fresh data every couple of seconds."""
+        c = self.panel(spec)
+        if isinstance(c, Chart):
+            c.live = str(spec)
+            c.note = (c.note + '  \u00b7  ' if c.note else '') + 'live: updates every 2 s'
+        return c
+
     def overview(self):
         return [Card('Observatory', 'chart cpu | memory | disk | network | battery | processes | activity | kinds\nchart circuit <name>   chart stream <kind>\ndashboard add <name> <panel>   dashboard <name>'),
                 self.resource('cpu'), self.activity()]
@@ -176,6 +184,7 @@ class App(NativeApp):
             (['chart {what}', 'plot {what}', 'graph {what}'], 'chart <cpu|memory|disk|network|battery|processes|activity|kinds|circuit X|stream K>', self.panel),
             (['dashboard add {name} {spec}'], 'dashboard add <name> <panel>', self.dash_add),
             (['dashboard remove {name} {spec}'], 'dashboard remove <name> <panel>', self.dash_remove),
+            (['watch {what}', 'live {what}'], 'watch <panel> - a chart that updates live', self.watch),
             (['dashboards'], 'dashboards - your saved dashboards', self.dash_list),
             (['dashboard {name}'], 'dashboard <name> - show it', self.dash_show),
         ]

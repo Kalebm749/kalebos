@@ -4,7 +4,7 @@ import importlib
 from kaleb.values import Builtin, Prop
 
 APP_MODULES = ['sietch', 'archives', 'oracle', 'spice', 'choam', 'mentat', 'prescience', 'guild', 'houses',
-               'codex', 'observatory', 'workshop']
+               'codex', 'observatory', 'workshop', 'tide', 'planner']
 
 
 def install(session):

@@ -155,6 +155,7 @@ class App(tk.Tk):
         self.on_key()
         self.tick()
         self.circ_tick()
+        self.after(2000, self.chart_tick)
         self.poll()
         self.after(150, self.grab_focus)
         threading.Thread(target=self.session.apply_saved_settings, daemon=True).start()
@@ -1097,6 +1098,24 @@ class App(tk.Tk):
             nm = nd['name'] if len(nd['name']) <= room else nd['name'][:room - 1] + '\u2026'
             sc.create_text(tx, y + bh / 2 - 6, anchor='w', text=nm, font=self.f_small, fill=th['fg'], tags='t')
             sc.create_text(tx, y + bh / 2 + 7, anchor='w', text=f'{v:g}V', font=self.f_small, fill=hot if on else th['dim'], tags='t')
+
+    def chart_tick(self):
+        """Live surfaces: charts that carry a `live` spec are refreshed from the Observatory every 2 seconds."""
+        changed = False
+        try:
+            for r in self.rows:
+                a = r[2] if r[1] == 'chart' else None
+                if a and a.get('live'):
+                    with self.session.interp_lock:
+                        v = self.session.submit_internal('chart ' + a['live'])
+                    if v and v[0].get('kind') == 'chart':
+                        a['series'], a['labels'] = v[0]['series'], v[0]['labels']
+                        changed = True
+        except Exception:
+            pass
+        if changed and self.sc_rect:
+            self.draw_stream()
+        self.after(2000, self.chart_tick)
 
     def circ_tick(self):
         """Advance every visible circuit animation one tick (and redraw while one is moving)."""
