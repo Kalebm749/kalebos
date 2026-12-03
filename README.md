@@ -44,6 +44,10 @@ forest-green glass, a dusk sky fading to red. Themes: `aero` (default), `copper`
 **Software:** `install <pkg>`, `remove <pkg>`, `apps <word>` (search), `update`, `upgrade`, `software`.
 Installs run in the background and the Stream tells you when they finish. Packages come from the Debian archive (apt).
 
+## Examples
+
+Say `examples`: sorting, data structures, graph search, dynamic programming, parsing, classes and circuits, each a short Kaleb program you can read, run and open in the IDE. See [docs/EXAMPLES.md](docs/EXAMPLES.md).
+
 ## Kaleb in Kaleb
 
 Kaleb's lexer, parser and evaluator are written in Kaleb and can run themselves: `kaleb --self prog.kb`, `kaleb --self2 prog.kb`. Python remains the bootstrap and runtime. See [docs/SELFHOST.md](docs/SELFHOST.md).

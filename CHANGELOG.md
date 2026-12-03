@@ -9,6 +9,9 @@
   TF-IDF index and project projections that never write to the log, branch-aware `visible()`.
 - **Authorization**: `Session.require`, `GUARDS` over privileged host calls, background code runs as its program; every decision is audited.
 
+### Examples
+- 33 example programs ship in the OS (`src/kalebos/examples/`): merge/quick/insertion/heap sort, binary search, stack, queue, linked list, binary tree, priority queue, graphs (BFS/DFS, Dijkstra), dynamic programming (knapsack, edit distance, LCS), N queens, Hanoi, permutations, a parsing calculator, Game of Life, classes and traits, circuits. Lens: `examples`, `example <name>`, `try example <name>`, `copy example <name>`, `ide example <name>`. See [docs/EXAMPLES.md](docs/EXAMPLES.md).
+
 ### Kaleb in Kaleb
 - The lexer, parser and evaluator are written in Kaleb (`src/kaleb/self/*.kb`, about 1,500 lines) on a small host primitive module (`Meta`). `kaleb --self prog.kb` runs a program on it; `--self2` runs it inside a copy of itself (the fixed point).
 - Verified against the Python implementation: identical tokens and ASTs on every `.kb` file in the repo, identical results and errors on a 15-program corpus, and a working fixed point. See [docs/SELFHOST.md](docs/SELFHOST.md).
@@ -41,7 +44,7 @@ Prescience refuses to predict without evidence.
 `on(pattern)`, `every`, `daily`, `after`, `import`, runtime error line numbers, static checker (`check`), subsystem modules, `Kaleb.check`, authorization.
 
 ### Quality
-73 tests (`python3 tests/run_tests.py`): language, Stream/bus/scrubbing, registry, every app, language services, permissions, sandbox reality.
+77 tests (`python3 tests/run_tests.py`): language, Stream/bus/scrubbing, registry, every app, language services, permissions, sandbox reality.
 
 ### Known limitations
 - Installer, Wi-Fi hardware, VirtualBox and the "KALEBOS" voice have not been verified on real hardware.

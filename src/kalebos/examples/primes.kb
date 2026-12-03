@@ -1,0 +1,11 @@
+// Sieve of Eratosthenes: cross out multiples to leave the primes.
+// Teaches: filter, ranges, a classic algorithm in functional style.
+def sieve(limit: Int): List[Int] = {
+  def go(candidates: List[Int], primes: List[Int]): List[Int] = candidates match {
+    case Nil => primes
+    case p :: rest => if (p * p > limit) primes ++ candidates else go(rest.filter(_ % p != 0), primes :+ p)
+  }
+  go((2 to limit).toList, Nil)
+}
+println(sieve(60).mkString(" "))
+println("primes below 1000: " + sieve(1000).length)

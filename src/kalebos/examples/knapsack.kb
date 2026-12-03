@@ -1,0 +1,10 @@
+// 0/1 knapsack by dynamic programming: best value that fits a weight limit.
+// Teaches: dynamic programming tables as lists, foldLeft over items.
+val items = List(("map", 9, 150), ("compass", 13, 35), ("water", 153, 200), ("sandwich", 50, 160), ("glucose", 15, 60), ("tin", 68, 45), ("banana", 27, 60))
+val capacity = 300
+// best(w) = best value using weight at most w, improved one item at a time
+val table = items.foldLeft(List.fill(capacity + 1)(0)) { (best, item) =>
+  val (_, weight, value) = item
+  (0 to capacity).toList.map(w => if (w >= weight) Math.max(best(w), best(w - weight) + value) else best(w))
+}
+println(s"best value with capacity $capacity: ${table(capacity)}")

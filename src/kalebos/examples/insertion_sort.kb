@@ -1,0 +1,8 @@
+// Insertion sort: build the sorted list one element at a time. O(n^2), great on small or nearly sorted data.
+// Teaches: foldLeft, helper functions.
+def insert(x: Int, sorted: List[Int]): List[Int] = sorted match {
+  case Nil => List(x)
+  case h :: t => if (x <= h) x :: sorted else h :: insert(x, t)
+}
+def insertionSort(xs: List[Int]): List[Int] = xs.foldLeft(List[Int]())((acc, x) => insert(x, acc))
+println(insertionSort(List(5, 2, 9, 1, 5, 6, 0)).mkString(" "))

@@ -1,0 +1,17 @@
+// Conway's Game of Life on a small torus: a glider travelling across the board.
+// Teaches: sets of coordinates, for-comprehensions, simulation steps.
+val size = 8
+def neighbours(c: (Int, Int)): List[(Int, Int)] =
+  for (dx <- List(-1, 0, 1); dy <- List(-1, 0, 1) if !(dx == 0 && dy == 0)) yield ((c._1 + dx + size) % size, (c._2 + dy + size) % size)
+def step(alive: List[(Int, Int)]): List[(Int, Int)] =
+  (for (x <- 0 until size; y <- 0 until size) yield (x, y)).toList.filter { c =>
+    val n = neighbours(c).count(p => alive.contains(p))
+    if (alive.contains(c)) n == 2 || n == 3 else n == 3
+  }
+def draw(alive: List[(Int, Int)]): Unit =
+  (0 until size).foreach(y => println((0 until size).map(x => if (alive.contains((x, y))) "#" else ".").mkString(" ")))
+var board = List((1, 0), (2, 1), (0, 2), (1, 2), (2, 2))
+for (gen <- 0 to 4) {
+  if (gen % 2 == 0) { println("generation " + gen); draw(board) }
+  board = step(board)
+}

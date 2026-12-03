@@ -1,0 +1,23 @@
+// Fibonacci three ways: naive recursion, memoised with a Map, and iterative.
+// Teaches: why naive recursion is slow, passing state, loops.
+def naive(n: Int): Int = if (n < 2) n else naive(n - 1) + naive(n - 2)
+
+def memo(n: Int, cache: Map[Int, Int]): (Int, Map[Int, Int]) = {
+  if (n < 2) (n, cache)
+  else if (cache.contains(n)) (cache(n), cache)
+  else {
+    val (a, c1) = memo(n - 1, cache)
+    val (b, c2) = memo(n - 2, c1)
+    (a + b, c2 + (n -> (a + b)))
+  }
+}
+
+def iterative(n: Int): Long = {
+  var a = 0L
+  var b = 1L
+  for (i <- 1 to n) { val t = a + b; a = b; b = t }
+  a
+}
+println("naive(15)      = " + naive(15))
+println("memo(60)       = " + memo(60, Map())._1)
+println("iterative(80)  = " + iterative(80))

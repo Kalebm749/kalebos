@@ -1,0 +1,19 @@
+// Merge sort: divide in half, sort each half, merge. O(n log n), stable.
+// Teaches: recursion, pattern matching on lists (h :: t), splitAt.
+def merge(a: List[Int], b: List[Int]): List[Int] = (a, b) match {
+  case (Nil, _) => b
+  case (_, Nil) => a
+  case (x :: xs, y :: ys) => if (x <= y) x :: merge(xs, b) else y :: merge(a, ys)
+}
+
+def mergeSort(xs: List[Int]): List[Int] = {
+  if (xs.length <= 1) xs
+  else {
+    val (left, right) = xs.splitAt(xs.length / 2)
+    merge(mergeSort(left), mergeSort(right))
+  }
+}
+
+val data = List(38, 27, 43, 3, 9, 82, 10, 3, 55, 1)
+println("before: " + data.mkString(" "))
+println("after:  " + mergeSort(data).mkString(" "))

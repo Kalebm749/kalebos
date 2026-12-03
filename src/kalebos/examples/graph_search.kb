@@ -1,0 +1,28 @@
+// Graphs as adjacency maps: breadth-first search (shortest path by hops) and depth-first search.
+// Teaches: Map[String, List[String]], queues as lists, visited sets as lists, recursion.
+val graph = Map(
+  "A" -> List("B", "C"), "B" -> List("D"), "C" -> List("D", "E"),
+  "D" -> List("F"), "E" -> List("F"), "F" -> List[String]())
+
+def bfs(start: String, goal: String): Option[List[String]] = {
+  var queue: List[List[String]] = List(List(start))
+  var seen: List[String] = List(start)
+  var answer: Option[List[String]] = None
+  while (answer.isEmpty && queue.nonEmpty) {
+    val path = queue.head
+    queue = queue.tail
+    val node = path.last
+    if (node == goal) { answer = Some(path) }
+    else {
+      graph(node).filter(n => !seen.contains(n)).foreach(n => { seen = seen :+ n; queue = queue :+ (path :+ n) })
+    }
+  }
+  answer
+}
+
+def dfs(node: String, seen: List[String]): List[String] = {
+  if (seen.contains(node)) seen
+  else graph(node).foldLeft(seen :+ node)((acc, n) => dfs(n, acc))
+}
+println("shortest A to F: " + bfs("A", "F").map(_.mkString(" -> ")).getOrElse("none"))
+println("depth-first order: " + dfs("A", Nil).mkString(" "))

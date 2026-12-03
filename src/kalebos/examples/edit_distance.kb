@@ -1,0 +1,15 @@
+// Edit distance (Levenshtein) by dynamic programming: fewest single-character edits between two words.
+// Teaches: a row-by-row DP table, min of three choices.
+def distance(a: String, b: String): Int = {
+  var prev = (0 to b.length).toList
+  for (i <- 1 to a.length) {
+    var cur = List(i)
+    for (j <- 1 to b.length) {
+      val cost = if (a.charAt(i - 1) == b.charAt(j - 1)) 0 else 1
+      cur = cur :+ List(prev(j) + 1, cur(j - 1) + 1, prev(j - 1) + cost).min
+    }
+    prev = cur
+  }
+  prev.last
+}
+List(("kitten", "sitting"), ("flaw", "lawn"), ("kaleb", "kalebos"), ("same", "same")).foreach { case (a, b) => println(s"$a -> $b: ${distance(a, b)}") }

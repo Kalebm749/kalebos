@@ -1,0 +1,20 @@
+// A stack (last in, first out) and a queue (first in, first out) as immutable case classes.
+// Teaches: case class, copy, methods, generics-free data structures.
+case class Stack(items: List[Int]) {
+  def push(x: Int) = Stack(x :: items)
+  def pop() = items match { case h :: t => (Some(h), Stack(t)); case Nil => (None, this) }
+  def isEmpty = items.isEmpty
+}
+case class Queue(front: List[Int], back: List[Int]) {
+  def enqueue(x: Int) = Queue(front, x :: back)
+  def dequeue() = front match {
+    case h :: t => (Some(h), Queue(t, back))
+    case Nil => back.reverse match { case h :: t => (Some(h), Queue(t, Nil)); case Nil => (None, this) }
+  }
+}
+var s = Stack(Nil).push(1).push(2).push(3)
+val (top, s2) = s.pop()
+println(s"stack popped $top, left ${s2.items}")
+var q = Queue(Nil, Nil).enqueue(1).enqueue(2).enqueue(3)
+val (first, q2) = q.dequeue()
+println(s"queue dequeued $first, the next one out is ${q2.dequeue()._1}")

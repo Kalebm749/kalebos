@@ -1,0 +1,14 @@
+// A circuit: a half adder built from an XOR gate (sum) and an AND gate (carry).
+// Teaches: circuits as programs, In/Out parts, the --> wire, powering a circuit and reading it.
+circuit HalfAdder {
+  val a = In("a")
+  val b = In("b")
+  (a, b) --> Xor() --> Out("sum")
+  (a, b) --> And() --> Out("carry")
+}
+// Try every input pair. at(time, input, volts) sets an input; 5 volts is a 1.
+def run(x: Int, y: Int): Unit = {
+  val c = HalfAdder.at(0, "a", x * 5).at(0, "b", y * 5).power(6)
+  println(s"$x + $y = carry ${if (c.read("carry") >= 2.5) 1 else 0}, sum ${if (c.read("sum") >= 2.5) 1 else 0}")
+}
+List((0, 0), (0, 1), (1, 0), (1, 1)).foreach(p => run(p._1, p._2))

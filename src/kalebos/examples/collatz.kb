@@ -1,0 +1,11 @@
+// The Collatz conjecture: halve if even, triple-plus-one if odd. Does every start reach 1? Nobody knows.
+// Teaches: while loops, finding a maximum by a measure (maxBy).
+def steps(n0: Int): Int = {
+  var n = n0
+  var count = 0
+  while (n != 1) { n = if (n % 2 == 0) n / 2 else 3 * n + 1; count = count + 1 }
+  count
+}
+println("27 takes " + steps(27) + " steps")
+val longest = (1 to 1000).maxBy(steps)
+println(s"under 1000, $longest takes the longest: ${steps(longest)} steps")

@@ -1,0 +1,10 @@
+// Matrices as lists of rows: transpose, multiply, identity.
+// Teaches: nested lists, map over rows and columns, zip.
+type Matrix = List[List[Int]]
+def transpose(m: Matrix): Matrix = if (m.head.isEmpty) Nil else m.map(_.head) :: transpose(m.map(_.tail))
+def multiply(a: Matrix, b: Matrix): Matrix = a.map(row => transpose(b).map(col => row.zip(col).map(p => p._1 * p._2).sum))
+val a = List(List(1, 2), List(3, 4))
+val b = List(List(0, 1), List(1, 0))
+println("a x b = " + multiply(a, b))
+println("a transposed = " + transpose(a))
+println("a x a = " + multiply(a, a))

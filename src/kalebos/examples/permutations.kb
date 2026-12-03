@@ -1,0 +1,15 @@
+// All permutations and combinations of a list, by recursion.
+// Teaches: flatMap, for-comprehensions that build lists, backtracking thinking.
+def permutations(xs: List[Int]): List[List[Int]] = {
+  if (xs.isEmpty) List(Nil)
+  else for (x <- xs; rest <- permutations(xs.filter(_ != x))) yield x :: rest
+}
+def combinations(xs: List[Int], k: Int): List[List[Int]] = {
+  if (k == 0) List(Nil)
+  else xs match {
+    case Nil => Nil
+    case h :: t => combinations(t, k - 1).map(h :: _) ++ combinations(t, k)
+  }
+}
+println(permutations(List(1, 2, 3)).map(_.mkString("")).mkString(" "))
+println(combinations(List(1, 2, 3, 4), 2).map(_.mkString("")).mkString(" "))

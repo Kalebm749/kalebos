@@ -1,0 +1,21 @@
+// Binary search tree: insert, search, in-order traversal, height.
+// Teaches: recursive data types, pattern matching, foldLeft to build a structure.
+sealed trait Tree
+case object Leaf extends Tree
+case class Branch(left: Tree, value: Int, right: Tree) extends Tree
+
+def insert(t: Tree, x: Int): Tree = t match {
+  case Leaf => Branch(Leaf, x, Leaf)
+  case Branch(l, v, r) => if (x < v) Branch(insert(l, x), v, r) else if (x > v) Branch(l, v, insert(r, x)) else t
+}
+def contains(t: Tree, x: Int): Boolean = t match {
+  case Leaf => false
+  case Branch(l, v, r) => if (x == v) true else if (x < v) contains(l, x) else contains(r, x)
+}
+def inOrder(t: Tree): List[Int] = t match { case Leaf => Nil; case Branch(l, v, r) => inOrder(l) ++ List(v) ++ inOrder(r) }
+def height(t: Tree): Int = t match { case Leaf => 0; case Branch(l, _, r) => 1 + Math.max(height(l), height(r)) }
+
+val tree = List(50, 30, 70, 20, 40, 60, 80, 30).foldLeft(Leaf)((t, x) => insert(t, x))
+println("sorted: " + inOrder(tree).mkString(" "))
+println("height: " + height(tree))
+println("has 60? " + contains(tree, 60) + ", has 65? " + contains(tree, 65))

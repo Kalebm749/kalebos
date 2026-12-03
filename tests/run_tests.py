@@ -295,6 +295,6 @@ class OS(unittest.TestCase):
 if __name__ == '__main__':
     sys.path.insert(0, os.path.dirname(__file__))
     import test_apps
-    from test_apps import StreamBus, Registry, Apps, Language, IdeTests
+    from test_apps import StreamBus, Registry, Apps, Language, IdeTests, ExampleTests
     from test_selfhost import SelfHost
     unittest.main(verbosity=1, module=sys.modules['__main__'])

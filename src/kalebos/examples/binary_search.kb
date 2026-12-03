@@ -1,0 +1,16 @@
+// Binary search on a sorted list: halve the range each step. O(log n).
+// Teaches: loops with var, Option results, a tail-recursive version.
+def search(xs: List[Int], target: Int): Option[Int] = {
+  var lo = 0
+  var hi = xs.length - 1
+  var found: Option[Int] = None
+  while (found.isEmpty && lo <= hi) {
+    val mid = (lo + hi) / 2
+    if (xs(mid) == target) { found = Some(mid) }
+    else if (xs(mid) < target) { lo = mid + 1 }
+    else { hi = mid - 1 }
+  }
+  found
+}
+val sorted = List(2, 3, 5, 7, 11, 13, 17, 19, 23, 29)
+List(11, 4, 29, 2).foreach(t => println(s"$t -> ${search(sorted, t)}"))

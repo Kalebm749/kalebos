@@ -1,0 +1,8 @@
+// Programs can react to the Stream of events. This one counts notes as you add them (try `note buy milk`).
+// Teaches: on(...) handlers, Stream.emit, state in a var. Needs KalebOS (the Stream); run it with `run event_reactions`.
+var count = 0
+on("note") { e =>
+  count = count + 1
+  println("notes seen since I started: " + count)
+}
+println("listening; say `note hello` to see me react")

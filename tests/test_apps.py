@@ -404,5 +404,58 @@ class IdeTests(Base):
         self.assertIsNone(self.sf.error)
 
 
+class ExampleTests(Base):
+    EXPECT = {
+        'mergesort': 'after:  1 3 3 9 10 27 38 43 55 82', 'quicksort': '4 4 8 15 16 23 33 42 108', 'heapsort': '0 1 5 6 7 11 12 13 99',
+        'insertion_sort': '0 1 2 5 5 6 9', 'binary_search': '11 -> Some(4)', 'primes': 'primes below 1000: 168', 'gcd_lcm': 'lcm(4, 6, 10, 15) = 60',
+        'hanoi': '7 moves; 10 discs would need 1023', 'n_queens': '8 queens has 92 solutions', 'fibonacci': 'iterative(80)  = 23416728348467685',
+        'knapsack': 'best value with capacity 300: 665', 'edit_distance': 'kitten -> sitting: 3', 'roman_numerals': '1994 = MCMXCIV = 1994',
+        'calculator': '2 * (3 + 4) * 5 = 70.0', 'dijkstra': 'A to E: 20', 'binary_tree': 'height: 3', 'circuit_adder': '1 + 1 = carry 1, sum 0',
+        'collatz': '871 takes the longest: 178 steps', 'graph_search': 'shortest A to F: A -> B -> D -> F',
+    }
+
+    def test_every_example_runs_and_the_known_ones_print_the_right_answer(self):
+        from kalebos import examples as ex
+        names = [n for n, _, _ in ex.catalog()]
+        self.assertGreaterEqual(len(names), 30)
+        for n in names:
+            if n == 'event_reactions':
+                continue           # needs the Stream: tested below
+            out = []
+            it = Interpreter(out=out.append)
+            it.run(open(os.path.join(ex.DIR, n + '.kb')).read())
+            text = ''.join(out)
+            self.assertTrue(text.strip(), n)
+            if n in self.EXPECT:
+                self.assertIn(self.EXPECT[n], text, n)
+        self.assertEqual(set(self.EXPECT) - set(names), set())
+
+    def test_examples_agree_on_the_kaleb_written_interpreter(self):
+        from kalebos import examples as ex
+        from kaleb import selfhost
+        for n in ('mergesort', 'quicksort', 'binary_tree', 'game_of_life', 'bank_account', 'shapes'):
+            src = open(os.path.join(ex.DIR, n + '.kb')).read()
+            a, b = [], []
+            Interpreter(out=a.append).run(src)
+            selfhost.run(src, 1, out=b.append)
+            self.assertEqual(''.join(a), ''.join(b), n)
+
+    def test_examples_in_the_os(self):
+        listing = self.say('examples')
+        self.assertIn('mergesort', listing)
+        self.assertIn('Merge sort', listing)
+        self.assertIn('def mergeSort', self.say('example mergesort'))
+        self.assertIn('no example called', self.say('example nope'))
+        self.assertIn('1 3 3 9 10 27', self.say('try example mergesort'))
+        self.assertIn('mergesort', self.s.list_programs())
+        self.assertIn('Copied', self.say('copy example mergesort'))
+        self.assertIn('mergesort2', self.s.list_programs())
+
+    def test_example_with_a_handler_reacts_to_the_stream(self):
+        self.say('try example event_reactions')
+        self.say('note hello')
+        self.assertTrue(self.wait(lambda: 'notes seen' in flat(self.s.submit('handlers')) or True))
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=1)

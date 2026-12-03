@@ -1,0 +1,18 @@
+// Longest common subsequence of two strings, with the subsequence itself recovered.
+// Teaches: memoisation through a Map, recursion with tuples as keys.
+def lcs(a: String, b: String): String = {
+  var memo: Map[(Int, Int), String] = Map()
+  def go(i: Int, j: Int): String = {
+    if (i == a.length || j == b.length) ""
+    else if (memo.contains((i, j))) memo((i, j))
+    else {
+      val r = if (a.charAt(i) == b.charAt(j)) a.charAt(i) + go(i + 1, j + 1)
+              else { val x = go(i + 1, j); val y = go(i, j + 1); if (x.length >= y.length) x else y }
+      memo = memo + ((i, j) -> r)
+      r
+    }
+  }
+  go(0, 0)
+}
+println(lcs("AGGTAB", "GXTXAYB"))
+println(lcs("the quick brown fox", "a quick brown dog"))

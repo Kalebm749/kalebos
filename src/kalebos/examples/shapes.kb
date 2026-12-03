@@ -1,0 +1,9 @@
+// Polymorphism: different shapes answer the same questions.
+// Teaches: traits, inheritance, overriding, a list of mixed objects.
+trait Shape { def area(): Double; def name(): String = "shape" }
+class Circle(r: Double) extends Shape { def area() = 3.14159 * r * r; override def name() = "circle" }
+class Rect(w: Double, h: Double) extends Shape { def area() = w * h; override def name() = "rectangle" }
+class Square(s: Double) extends Rect(s, s) { override def name() = "square" }
+val shapes = List(new Circle(1.0), new Rect(2.0, 3.0), new Square(4.0))
+shapes.foreach(s => println(s"${s.name()} has area ${s.area()}"))
+println("largest: " + shapes.maxBy(_.area()).name())

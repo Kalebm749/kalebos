@@ -1,0 +1,8 @@
+// Hello: values, functions, string interpolation, collections.
+// Teaches: val, def, s"..." strings, List, map, mkString.
+val name = "KalebOS"
+def greet(who: String, times: Int = 1): String = (1 to times).map(i => s"Hello, $who!").mkString(" ")
+println(greet(name))
+println(greet("world", 2))
+val squares = (1 to 5).map(n => n * n)
+println(s"squares: ${squares.mkString(", ")}  sum: ${squares.sum}")

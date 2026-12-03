@@ -1,0 +1,13 @@
+// A priority queue as a sorted list of (priority, task): lowest number first.
+// Teaches: tuples, sortBy, a small data structure wrapped in a class.
+case class PQ(items: List[(Int, String)]) {
+  def push(priority: Int, task: String) = PQ((items :+ (priority, task)).sortBy(_._1))
+  def pop() = items match { case h :: t => (Some(h._2), PQ(t)); case Nil => (None, this) }
+  def size = items.length
+}
+var pq = PQ(Nil).push(3, "write tests").push(1, "fix the build").push(2, "review PR").push(1, "reboot server")
+while (pq.size > 0) {
+  val (task, rest) = pq.pop()
+  println(task.getOrElse("?"))
+  pq = rest
+}

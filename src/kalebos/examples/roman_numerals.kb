@@ -1,0 +1,10 @@
+// Convert integers to Roman numerals and back.
+// Teaches: folding over a table, greedy algorithms, string building.
+val table = List((1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
+def toRoman(n: Int): String = table.foldLeft((n, ""))((acc, p) => { var (left, out) = acc; while (left >= p._1) { out = out + p._2; left = left - p._1 }; (left, out) })._2
+def fromRoman(s: String): Int = {
+  val v = Map("I" -> 1, "V" -> 5, "X" -> 10, "L" -> 50, "C" -> 100, "D" -> 500, "M" -> 1000)
+  val ns = s.map(c => v(c.toString)).toList
+  ns.zipWithIndex.map { case (x, i) => if (i + 1 < ns.length && x < ns(i + 1)) -x else x }.sum
+}
+List(4, 9, 14, 1994, 2024).foreach(n => println(s"$n = ${toRoman(n)} = ${fromRoman(toRoman(n))}"))

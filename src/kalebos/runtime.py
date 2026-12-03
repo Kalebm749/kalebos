@@ -90,6 +90,8 @@ class Session:
         _apps.install(self)
         from . import lang as _lang
         _lang.install(self)
+        from . import examples as _examples
+        _examples.install(self)
         from . import surface as _surface
         _surface.install(self)
         _lang.guard(self)
@@ -409,6 +411,9 @@ class Session:
                        'the arguments do not fit' if isinstance(e, TypeError) else 'something expected is missing')
                 return [{'kind': 'card', 'title': 'That did not work', 'body': f'{msg} ({type(e).__name__}: {str(e)[:120]})'}]
             views = self.to_views(v)
+            printed = ''.join(self.out_buffer).rstrip('\n')
+            if printed:
+                views.insert(0, {'kind': 'text', 'text': printed})
             return views
         n = len(fn.params) if isinstance(fn, KFunc) and fn.params is not None else len(args)
         args = (list(args) + [None] * n)[:n]

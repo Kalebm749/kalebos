@@ -1,0 +1,6 @@
+// Word frequencies with an immutable Map.
+// Teaches: split, Map updates (+), getOrElse, sortBy, string cleanup.
+val text = "the quick brown fox jumps over the lazy dog. The dog barks; the fox runs away."
+val words = text.toLowerCase.replaceAll("[^a-z ]", "").split(" ").toList.filter(_ != "")
+val counts = words.foldLeft(Map[String, Int]())((m, w) => m + (w -> (m.getOrElse(w, 0) + 1)))
+counts.toList.sortBy(p => (-p._2, p._1)).take(5).foreach { case (w, n) => println(s"$w: $n") }

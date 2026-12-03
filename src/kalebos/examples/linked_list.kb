@@ -1,0 +1,16 @@
+// A singly linked list built from scratch with a sealed trait and case classes.
+// Teaches: sealed trait, case class, recursion over a structure, pattern matching.
+sealed trait Link
+case class Node(value: Int, next: Link) extends Link
+case object End extends Link
+
+def fromList(xs: List[Int]): Link = xs match { case Nil => End; case h :: t => Node(h, fromList(t)) }
+def length(l: Link): Int = l match { case End => 0; case Node(_, n) => 1 + length(n) }
+def sum(l: Link): Int = l match { case End => 0; case Node(v, n) => v + sum(n) }
+def reverse(l: Link, acc: Link = End): Link = l match { case End => acc; case Node(v, n) => reverse(n, Node(v, acc)) }
+def toText(l: Link): String = l match { case End => "end"; case Node(v, n) => s"$v -> ${toText(n)}" }
+
+val list = fromList(List(1, 2, 3, 4))
+println(toText(list))
+println(s"length ${length(list)}, sum ${sum(list)}")
+println(toText(reverse(list)))

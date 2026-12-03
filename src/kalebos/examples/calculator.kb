@@ -1,0 +1,51 @@
+// A calculator that parses text: a recursive-descent parser for + - * / and parentheses.
+// Teaches: tokenising, grammar as functions, parsing with (result, remaining) pairs, sealed trait for the syntax tree.
+sealed trait Expr
+case class Num(v: Double) extends Expr
+case class Op(sym: String, l: Expr, r: Expr) extends Expr
+
+def tokenize(s: String): List[String] = {
+  var out: List[String] = Nil
+  var i = 0
+  while (i < s.length) {
+    val c = s.charAt(i)
+    if (c == " ") { i = i + 1 }
+    else if (c.isDigit) {
+      var j = i
+      while (j < s.length && (s.charAt(j).isDigit || s.charAt(j) == ".")) { j = j + 1 }
+      out = out :+ s.substring(i, j)
+      i = j
+    } else { out = out :+ c; i = i + 1 }
+  }
+  out
+}
+// expr := term (("+"|"-") term)*   term := factor (("*"|"/") factor)*   factor := number | "(" expr ")"
+def parseExpr(ts: List[String]): (Expr, List[String]) = {
+  var (left, rest) = parseTerm(ts)
+  while (rest.nonEmpty && (rest.head == "+" || rest.head == "-")) {
+    val (right, r2) = parseTerm(rest.tail)
+    left = Op(rest.head, left, right); rest = r2
+  }
+  (left, rest)
+}
+def parseTerm(ts: List[String]): (Expr, List[String]) = {
+  var (left, rest) = parseFactor(ts)
+  while (rest.nonEmpty && (rest.head == "*" || rest.head == "/")) {
+    val (right, r2) = parseFactor(rest.tail)
+    left = Op(rest.head, left, right); rest = r2
+  }
+  (left, rest)
+}
+def parseFactor(ts: List[String]): (Expr, List[String]) = ts match {
+  case "(" :: rest => val (e, r) = parseExpr(rest); (e, r.tail)
+  case n :: rest => (Num(n.toDouble), rest)
+  case Nil => throw new Exception("unexpected end")
+}
+def eval(e: Expr): Double = e match {
+  case Num(v) => v
+  case Op("+", l, r) => eval(l) + eval(r)
+  case Op("-", l, r) => eval(l) - eval(r)
+  case Op("*", l, r) => eval(l) * eval(r)
+  case Op(_, l, r) => eval(l) / eval(r)
+}
+List("1 + 2 * 3", "(1 + 2) * 3", "10 / 4 - 1", "2 * (3 + 4) * 5").foreach(s => println(s + " = " + eval(parseExpr(tokenize(s))._1)))

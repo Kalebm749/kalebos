@@ -1,0 +1,26 @@
+// Dijkstra's shortest paths on a weighted graph (no negative weights).
+// Teaches: Map of Maps, minBy, loops with mutable state, relaxing edges.
+val edges = Map(
+  "A" -> Map("B" -> 7, "C" -> 9, "F" -> 14), "B" -> Map("A" -> 7, "C" -> 10, "D" -> 15),
+  "C" -> Map("A" -> 9, "B" -> 10, "D" -> 11, "F" -> 2), "D" -> Map("B" -> 15, "C" -> 11, "E" -> 6),
+  "E" -> Map("D" -> 6, "F" -> 9), "F" -> Map("A" -> 14, "C" -> 2, "E" -> 9))
+
+def shortest(start: String): Map[String, Int] = {
+  var dist: Map[String, Int] = Map(start -> 0)
+  var todo: List[String] = List(start)
+  var done: List[String] = Nil
+  while (todo.nonEmpty) {
+    val u = todo.minBy(n => dist(n))
+    todo = todo.filter(_ != u)
+    done = done :+ u
+    edges(u).foreach { case (v, w) =>
+      val alt = dist(u) + w
+      if (!done.contains(v) && (!dist.contains(v) || alt < dist(v))) {
+        dist = dist + (v -> alt)
+        if (!todo.contains(v)) { todo = todo :+ v }
+      }
+    }
+  }
+  dist
+}
+shortest("A").toList.sortBy(_._1).foreach { case (n, d) => println(s"A to $n: $d") }

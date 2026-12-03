@@ -1,0 +1,14 @@
+// N queens: place n queens on an n x n board so none attack each other. Backtracking search.
+// Teaches: recursion with state, exists/forall, building solutions as lists of columns.
+def safe(queens: List[Int], col: Int): Boolean = {
+  val row = queens.length
+  queens.zipWithIndex.forall { case (c, r) => c != col && Math.abs(c - col) != row - r }
+}
+def solve(n: Int, queens: List[Int] = Nil): List[List[Int]] = {
+  if (queens.length == n) List(queens)
+  else (0 until n).toList.filter(c => safe(queens, c)).flatMap(c => solve(n, queens :+ c))
+}
+val solutions = solve(6)
+println(s"6 queens: ${solutions.length} solutions; first one:")
+solutions.head.foreach(c => println((0 until 6).map(i => if (i == c) "Q" else ".").mkString(" ")))
+println("8 queens has " + solve(8).length + " solutions")

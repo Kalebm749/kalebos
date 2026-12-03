@@ -1,0 +1,7 @@
+// Palindromes and anagrams: string clean-up and comparison.
+// Teaches: filter on characters, reverse, sorted, groupBy.
+def clean(s: String): String = s.toLowerCase.filter(_.isLetter)
+def isPalindrome(s: String): Boolean = clean(s) == clean(s).reverse
+List("Never odd or even", "A man, a plan, a canal: Panama", "Kaleb").foreach(s => println(s + " -> " + isPalindrome(s)))
+val words = List("listen", "silent", "enlist", "google", "gogole", "cat", "act", "tac", "dog")
+words.groupBy(w => w.toList.sorted.mkString).values.filter(_.length > 1).toList.sortBy(_.head).foreach(g => println(g.mkString(", ")))

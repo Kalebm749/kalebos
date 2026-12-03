@@ -1,0 +1,20 @@
+// A class with state and rules: a bank account that refuses to overdraw.
+// Teaches: classes, var fields, methods that change state, exceptions, try/catch.
+class Account(val owner: String, var balance: Int) {
+  def deposit(n: Int): Unit = {
+    require(n > 0, "deposit must be positive")
+    balance = balance + n
+  }
+  def withdraw(n: Int): Unit = {
+    if (n > balance) throw new IllegalStateException(s"insufficient funds: $balance < $n")
+    balance = balance - n
+  }
+  override def toString = s"$owner: $balance"
+}
+val a = new Account("Ada", 100)
+a.deposit(50)
+a.withdraw(30)
+println(a)
+try { a.withdraw(1000) } catch { case e: IllegalStateException => println("refused: " + e.getMessage) }
+try { a.deposit(-5) } catch { case e: Exception => println("refused: " + e.getMessage) }
+println(a)

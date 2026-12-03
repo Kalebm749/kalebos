@@ -1,0 +1,9 @@
+// Quicksort: pick a pivot, partition, sort the parts. Average O(n log n).
+// Teaches: filter/partition, recursion, concatenation with ++.
+def quickSort(xs: List[Int]): List[Int] = xs match {
+  case Nil => Nil
+  case pivot :: rest =>
+    val (small, large) = rest.partition(_ < pivot)
+    quickSort(small) ++ List(pivot) ++ quickSort(large)
+}
+println(quickSort(List(33, 4, 15, 8, 23, 42, 16, 4, 108)).mkString(" "))
