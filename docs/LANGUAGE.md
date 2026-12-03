@@ -64,3 +64,16 @@ Say `circuits`, `power flashlight`, `power blinker for 30 ticks`, `schematic ala
 Type `circuit Mine { ... }` on one line (separate statements with `;`) and it is saved on the Stream:
 rewindable, branchable, and part of your timeline. `undo` removes it.
 From a terminal: `kaleb examples/circuits.kb` powers the file's `Main` circuit (or its last one).
+
+## Circuits that touch the machine
+
+Two extra parts connect a circuit to the real computer:
+
+| part | meaning |
+|------|---------|
+| `Sense("online")` | a source that reads the machine: `online`, `cpu`, `memory`, `battery`, `hour`, `minute`, `night` (0-5 V; booleans are 0 or 5) |
+| `Act("notify", "text")` | a sink that acts on a rising/falling edge: `notify` (posts to the Stream), `wifi` (radio on/off), `run` (shell command on rising edge) |
+
+Simulating a circuit (`power X`) is always safe: `Sense` is driven with `at(t, part, v)` and `Act` only records what it would do.
+Only `go live X` wires it to the real machine (one tick per second); `stop X` cuts it off; `live` lists running circuits.
+See `examples/live.kb`.

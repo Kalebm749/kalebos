@@ -426,9 +426,83 @@ def install(interp, session):
                     return KSome(v)
         return KSome(c) if isinstance(c, Circuit) else NONE
 
+    # ---- circuits that touch the machine: Sense(...) reads it, Act(...) changes it, only while "live" ----
+    import threading
+    from kaleb import circuit as C
+
+    def _battery():
+        try:
+            for d in os.listdir('/sys/class/power_supply'):
+                p = '/sys/class/power_supply/' + d + '/capacity'
+                if d.startswith('BAT') and os.path.exists(p):
+                    return float(open(p).read()) / 100 * 5
+        except (OSError, ValueError):
+            pass
+        return 5.0
+
+    C.SENSORS.update({
+        'online': lambda: is_online(1.0),
+        'cpu': lambda: cpu_fraction() * 5,
+        'memory': lambda: mem_info()[0] / max(mem_info()[1], 1) * 5,
+        'battery': _battery,
+        'hour': lambda: time.localtime().tm_hour / 24 * 5,
+        'minute': lambda: time.localtime().tm_min / 60 * 5,
+        'night': lambda: time.localtime().tm_hour >= 22 or time.localtime().tm_hour < 6,
+    })
+
+    def _say(on, arg):
+        session.stream.emit('system', ('\u2713 ' if on else '\u2717 ') + str(arg or 'circuit signal'))
+
+    def _wifi(on, arg):
+        nm(['radio', 'wifi', 'on' if on else 'off'])
+
+    def _run(on, arg):
+        if on and arg:
+            run_args(['sh', '-c', str(arg)], 30)
+
+    C.ACTIONS.update({'notify': _say, 'wifi': _wifi, 'run': _run})
+
+    live = {}     # circuit name -> (thread, stop event)
+
+    def go_live(c, period=1.0):
+        name = c.cname
+        if name in live:
+            return False
+        stop = threading.Event()
+        c.reset()
+        c.set_live(True)
+        c.powered = True
+
+        def loop():
+            while not stop.is_set():
+                try:
+                    c.step()
+                except Exception as ex:
+                    session.stream.emit('system', f'\u2717 circuit {name} stopped: {ex}')
+                    break
+                stop.wait(period)
+            c.set_live(False)
+            live.pop(name, None)
+
+        t = threading.Thread(target=loop, daemon=True)
+        live[name] = (t, stop)
+        t.start()
+        return True
+
+    def stop_live(c):
+        item = live.get(c.cname)
+        if item:
+            item[1].set()
+        return bool(item)
+
+    session.live = live
+
     interp.register_module('Kaleb', {
         'circuit': Builtin('circuit', find_circuit),
         'circuits': Prop(lambda: list(interp.circuits)),
+        'live': Builtin('live', lambda c: go_live(c)),
+        'stop': Builtin('stop', lambda c: stop_live(c)),
+        'running': Prop(lambda: sorted(live)),
         'eval': Builtin('eval', lambda code: interp.run(code)),
         'version': Prop(lambda: __import__('kaleb').__version__),
         'intents': Prop(lambda: sorted((i.patterns[0], i.help.split(' - ', 1)[-1]) for i in session.intents)),

@@ -1,0 +1,12 @@
+// A circuit that acts on the real machine. `go live Guardian` to connect it.
+// Sense("online") reads the network (5V = online); Act("notify", ...) posts to the Stream.
+circuit Guardian {
+  val net  = Sense("online")
+  val warn = Not()
+  net --> warn --> Act("notify", "Network dropped")
+}
+
+// Night mode: turn Wi-Fi off at night.
+circuit Bedtime {
+  Sense("night") --> Act("wifi")
+}

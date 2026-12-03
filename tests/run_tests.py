@@ -211,6 +211,18 @@ class OS(unittest.TestCase):
         self.assertIn('bulb', ' '.join(str(v) for v in self.s.submit('power flashlight')))
         self.assertIn('No such circuit', ' '.join(str(v) for v in self.s.submit('power nope')))
 
+    def test_live_circuit_acts_only_when_live(self):
+        import time
+        self.s.interp.run('circuit Bell {\n  Sense("night") --> Act("notify", "ring")\n}')
+        from kaleb import circuit as C
+        C.SENSORS['night'] = lambda: True
+        self.s.interp.globals.vars['Bell'].power()           # simulated: Act must NOT fire
+        self.assertFalse([e for e in self.s.stream.of('system') if 'ring' in e['text']])
+        self.assertIn('Live', self.say('go live Bell'))
+        time.sleep(1.6)
+        self.say('stop Bell')
+        self.assertTrue([e for e in self.s.stream.of('system') if 'ring' in e['text']])
+
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))
 

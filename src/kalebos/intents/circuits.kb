@@ -106,3 +106,24 @@ intent(List("learn circuits", "circuits tutorial"), "learn circuits - how to wri
     "       Counter Mux Comparator Sum | Fn(x => ...)  (your own code as a part)\n\n" +
     "Circuits can contain circuits: val h = HalfAdder() then  (a, b) --> h")
 }
+
+intent(List("go live {name}", "activate {name}"), "go live <circuit> - run a circuit against the real machine (Sense/Act parts)") { name =>
+  Kaleb.circuit(name) match {
+    case Some(c) =>
+      if (Kaleb.live(c)) Card("Live", s"${c.name} is now wired to the machine: Sense parts read it, Act parts change it. Say  stop ${c.name}  to cut the power.")
+      else Card("Already live", s"${c.name} is already running.")
+    case None => Card("No such circuit", s"Nothing called '$name'. Say  circuits  to see what's wired up.")
+  }
+}
+
+intent(List("stop {name}", "cut power {name}"), "stop <circuit> - take a live circuit off the machine") { name =>
+  Kaleb.circuit(name) match {
+    case Some(c) => if (Kaleb.stop(c)) s"${c.name} stopped." else s"${c.name} wasn't live."
+    case None => s"No circuit called '$name'."
+  }
+}
+
+intent(List("live", "live circuits"), "live - circuits currently running on the machine") { _x =>
+  val r = Kaleb.running
+  if (r.isEmpty) "No circuits are live. Try:  go live <name>" else Card("Live circuits", r.mkString("\n"))
+}

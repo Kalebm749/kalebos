@@ -50,9 +50,16 @@ SPEC = {
     'Latch': (2, ['s', 'r']), 'FlipFlop': (2, ['d', 'clk']),
     'Toggle': (1, ['clk']), 'Counter': (2, ['clk', 'reset']),
     'Fn': (None, []),
+    'Sense': (0, []), 'Act': (1, []),
 }
-OBSERVED = {'Lamp', 'Out', 'Probe'}
-SOURCES_SHOWN = {'Clock', 'Button', 'Input', 'In'}
+OBSERVED = {'Lamp', 'Out', 'Probe', 'Act'}
+SOURCES_SHOWN = {'Clock', 'Button', 'Input', 'In', 'Sense'}
+
+# Host hooks (set by KalebOS): sensors read the machine, actuators change it.
+# Only a circuit that was switched on with  Circuit.live()  may fire actuators; otherwise Act parts
+# merely record what they WOULD do, so simulating a circuit is always safe.
+SENSORS = {}     # name -> fn() -> float (volts; booleans map to 0/5)
+ACTIONS = {}     # name -> fn(on: bool, arg) -> None
 GLYPH = {'Battery': '⚡', 'Ground': '⏚', 'Lamp': '◯', 'Out': '▷', 'Clock': '∿'}
 
 
@@ -78,7 +85,7 @@ class Comp:
         self.uid = Comp._n
         self.label = None
         # constructor argument that names the part: Lamp("bulb"), Out("sum"), Button("go")
-        if kind in ('Lamp', 'Out', 'Probe', 'Button', 'Input', 'In') and args and isinstance(args[0], str):
+        if kind in ('Lamp', 'Out', 'Probe', 'Button', 'Input', 'In', 'Sense', 'Act') and args and isinstance(args[0], str):
             self.label = args[0]
         self.explicit = self.label is not None
         self.owner = None
@@ -141,8 +148,17 @@ class Comp:
             return HIGH if (tick // half) % 2 == 0 else 0.0
         if k in ('Button', 'Input', 'In'):
             return iv[0] if self.ins and self.ins[0] is not None else self.ext
-        if k in ('Out', 'Probe', 'Lamp'):
+        if k in ('Out', 'Probe', 'Lamp', 'Act'):
             return g(0)
+        if k == 'Sense':
+            fn = SENSORS.get(str(a[0])) if a else None
+            if fn is None or not getattr(self.owner, 'live_on', False):
+                return self.ext          # simulated: drive it with at(t, sensor, v)
+            try:
+                v = fn()
+            except Exception:
+                return 0.0
+            return HIGH if v is True else 0.0 if v is False or v is None else float(v)
         if k in ('Switch', 'Relay'):
             return g(0) if hi(g(1)) else 0.0
         if k == 'Resistor':          # attenuation: the fraction of the signal that gets through
@@ -212,6 +228,8 @@ class Comp:
 
 # ----------------------------------------------------------------- circuits
 class Circuit:
+    live_on = False
+
     def __init__(self, name, defn=None):
         self.cname, self.defn = name, defn
         self.comps = []
@@ -266,12 +284,29 @@ class Circuit:
                 changed = True
                 if c.kind == 'Lamp' and hi(v) != hi(c.out):
                     self.events.append((t, c.name, 'ON' if hi(v) else 'OFF'))
+                if c.kind == 'Act' and hi(v) != hi(c.out):
+                    self.events.append((t, c.name, 'ON' if hi(v) else 'OFF'))
+                    self.fire(c, hi(v))
             c.out = v
         for c in self.comps:
             if c.kind in OBSERVED or c.kind in SOURCES_SHOWN or c.kind == 'Counter':
                 self.hist.setdefault(c, []).append(c.out)
         self.tick_n += 1
         return changed
+
+    def set_live(self, flag):
+        self.live_on = bool(flag)
+        for sub in self.subs:
+            sub.set_live(flag)
+        return self
+
+    def fire(self, c, on):
+        fn = ACTIONS.get(str(c.args[0])) if c.args else None
+        if self.live_on and fn is not None:
+            try:
+                fn(on, c.args[1] if len(c.args) > 1 else None)
+            except Exception as e:      # an actuator must never kill the circuit
+                self.events.append((self.tick_n, c.name, f'ERROR {e}'))
 
     def run(self, n=20):
         self.powered = True
