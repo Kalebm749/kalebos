@@ -432,9 +432,10 @@ def install(interp, session):
     interp.register('Table', Builtin('Table', lambda h, r: Table(h, r)))
     interp.register('Bars', Builtin('Bars', lambda r: Bars(r)))
     interp.register('intent', Builtin('intent', session.define_intent))
-    from . import things, pkgs
+    from . import things, pkgs, settings
     things.install(interp, session)
     pkgs.install(interp, session)
+    settings.install(interp, session)
     from kaleb.circuit import Circuit
 
     def find_circuit(name):

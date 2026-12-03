@@ -273,6 +273,21 @@ class OS(unittest.TestCase):
         st.now()
         self.assertEqual(pkgs.state_from(st.events and [e for e in st.events if e['kind'] == 'pkg']), {'htop', 'tree'})
 
+    def test_settings_and_lock(self):
+        os.environ['KALEBOS_DRYRUN'] = '1'
+        try:
+            self.assertIn('Layout is now de', self.say('keyboard de'))
+            self.assertIn('did you mean', self.say('timezone london'))
+            self.assertIn('Set a passphrase first', self.say('lock'))
+            self.say('set passphrase hunter22')
+            self.assertTrue(self.s.check_passphrase('hunter22'))
+            self.assertFalse(self.s.check_passphrase('wrong'))
+            self.assertNotIn('hunter22', open(self.s.stream.path).read())      # never reaches the Stream
+            self.assertIn('Locks after 10', self.say('autolock 10 minutes'))
+            self.assertIn('setting', self.say('settings'))
+        finally:
+            del os.environ['KALEBOS_DRYRUN']
+
     def test_unknown_suggests(self):
         self.assertIn('status', self.say('statu'))
 

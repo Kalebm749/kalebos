@@ -76,6 +76,10 @@ class App(tk.Tk):
         self.session = session or Session()
         self.session.on_theme = self._theme_from_thread
         self.session.on_edit = self._edit_from_thread
+        self.session.on_lock = self._lock_from_thread
+        self._pending_lock = False
+        self.locker = None
+        self._last_input = time.time()
         self._pending_edit = None
         self.editor = None
         self.kiosk = bool(os.environ.get('KALEBOS_KIOSK'))
@@ -131,6 +135,8 @@ class App(tk.Tk):
         self.entry.bind('<Prior>', lambda e: (self.wheel(-12), 'break')[1])
         self.entry.bind('<Next>', lambda e: (self.wheel(12), 'break')[1])
         self.bind_all('<Escape>', lambda e: self.entry.delete(0, 'end'))
+        for ev in ('<Key>', '<Motion>', '<Button>'):
+            self.bind_all(ev, lambda e: setattr(self, '_last_input', time.time()), add='+')
         for w in (self.sc, self.entry, self.cv):
             w.bind('<Button-4>', lambda e: self.wheel(-3))
             w.bind('<Button-5>', lambda e: self.wheel(3))
@@ -151,6 +157,9 @@ class App(tk.Tk):
         self.circ_tick()
         self.poll()
         self.after(150, self.grab_focus)
+        threading.Thread(target=self.session.apply_saved_settings, daemon=True).start()
+        if self.session.settings().get('lock_at_start') and self.session.has_passphrase():
+            self.after(300, self.show_lock)
 
     # ------------------------------------------------------------ window
     def fit_screen(self):
@@ -164,6 +173,52 @@ class App(tk.Tk):
     def grab_focus(self):
         self.focus_force()
         self.entry.focus_force()
+
+    def _lock_from_thread(self):
+        self._pending_lock = True
+
+    # ------------------------------------------------------------ the lock screen
+    def show_lock(self):
+        if self.locker or not self.session.has_passphrase():
+            return
+        t, g = self.th, self._geom or self.rects()
+        W, H = g['W'], g['H']
+        self.close_editor(save=True)
+        fr = tk.Frame(self.cv, bg=t['sky'][1])
+        box = tk.Frame(fr, bg=t['sky'][1])
+        box.place(relx=0.5, rely=0.46, anchor='center')
+        tk.Label(box, text='KalebOS', font=self.f_hero, bg=t['sky'][1], fg=t['accent']).pack()
+        self.lock_clock = tk.Label(box, text=time.strftime('%H:%M'), font=self.f_clock, bg=t['sky'][1], fg=t['fg'])
+        self.lock_clock.pack(pady=(0, 18))
+        e = tk.Entry(box, show='\u25cf', font=self.f_big, width=18, justify='center', bg=t['field'], fg=t['ink'],
+                     insertbackground=t['rim'][2], relief='flat', borderwidth=0, highlightthickness=3,
+                     highlightbackground=t['rim'][1], highlightcolor=t['rim'][2])
+        e.pack(ipady=8)
+        self.lock_msg = tk.Label(box, text='locked \u2014 type your passphrase', font=self.f_small, bg=t['sky'][1], fg=t['dim'])
+        self.lock_msg.pack(pady=10)
+        e.bind('<Return>', lambda ev: self.try_unlock(e))
+        self.lock_win = self.cv.create_window(0, 0, anchor='nw', window=fr, width=W, height=H)
+        self.locker = (fr, e)
+        e.focus_force()
+        self.lock_tick()
+
+    def lock_tick(self):
+        if self.locker:
+            self.lock_clock.configure(text=time.strftime('%H:%M'))
+            self.locker[1].focus_set()
+            self.after(1000, self.lock_tick)
+
+    def try_unlock(self, e):
+        if self.session.check_passphrase(e.get()):
+            self.cv.delete(self.lock_win)
+            self.locker[0].destroy()
+            self.locker = None
+            self._last_input = time.time()
+            self.entry.focus_set()
+        else:
+            e.delete(0, 'end')
+            self.lock_msg.configure(text='not that one', fg=self.th['bad'])
+            self.after(1500, lambda: self.locker and self.lock_msg.configure(text='locked \u2014 type your passphrase', fg=self.th['dim']))
 
     def _edit_from_thread(self, name):
         self._pending_edit = name
@@ -695,6 +750,13 @@ class App(tk.Tk):
             col = t['bad'] if frac > 0.9 else t['warn'] if frac > 0.7 else t['good']
             self.tube(L, y + 12, R, frac, col)
             y += 38
+        from .settings import battery
+        b = battery()
+        if b:
+            cv.create_text(L, y, text='battery', anchor='w', fill=t['fg'], font=self.f_small, tags='dyn')
+            cv.create_text(R, y, text=f'{b[0]}% {b[1].lower()}', anchor='e', fill=t['dim'], font=self.f_small, tags='dyn')
+            self.tube(L, y + 12, R, b[0] / 100, t['bad'] if b[0] < 15 else t['warn'] if b[0] < 35 else t['good'])
+            y += 38
         ips = ip_addresses() if self._ips is None else self._ips
         self._ips = ips
         cv.create_oval(L, y - 5, L + 10, y + 5, fill=t['good'] if ips else t['red_l'],
@@ -1045,6 +1107,9 @@ class App(tk.Tk):
     # ------------------------------------------------------------ timers
     def tick(self):
         self._cpu = cpu_fraction()
+        mins = self.session.settings().get('autolock', 0)
+        if mins and not self.locker and time.time() - self._last_input > mins * 60:
+            self.show_lock()
         if time.time() - getattr(self, '_last_snap', 0) > 60:
             self._last_snap = time.time()
             threading.Thread(target=self.session.maybe_snapshot, daemon=True).start()   # files follow the timeline
@@ -1069,9 +1134,15 @@ class App(tk.Tk):
         try:
             text, views, was_past = self.results.get_nowait()
         except queue.Empty:
+            if self._pending_lock:
+                self._pending_lock = False
+                self.show_lock()
             self.after(60, self.poll)
             return
         self.busy = False
+        if self._pending_lock:
+            self._pending_lock = False
+            self.after(50, self.show_lock)
         if self._pending_edit:
             name, self._pending_edit = self._pending_edit, None
             self.after(50, lambda: self.open_editor(name))

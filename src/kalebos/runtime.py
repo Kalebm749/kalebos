@@ -69,6 +69,7 @@ class Session:
         self.theme_name = DEFAULT_THEME
         self.on_theme = None     # GUI hook
         self.on_edit = None      # GUI hook: open the program editor on <name>
+        self.on_lock = None      # GUI hook: show the lock screen
         self.visual = False      # visual mode: powering a circuit shows it working, not just text
         self.pending_power = None
         self.errors = []

@@ -1,0 +1,20 @@
+// Settings, power and lock. Everything is said, nothing is a dialog.
+
+intent(List("settings", "preferences"), "settings - what you can change") { _x => Settings.overview }
+intent(List("keyboard", "keyboard {layout}"), "keyboard [layout] - show or set the keyboard layout (us, gb, de, fr, dvorak...)") { l => Settings.keyboard(l) }
+intent("keyboards", "keyboards - available layouts") { _x => Settings.keyboards }
+intent(List("timezone", "timezone {zone}"), "timezone [Area/City] - show or set the time zone") { z => Settings.timezone(z) }
+intent("timezones {q}", "timezones <word> - search zones") { q => Settings.timezones(q) }
+intent(List("volume", "volume {n}"), "volume [0-100] - sound level") { n => Settings.volume(n) }
+intent("mute", "mute - silence") { _x => Settings.mute(true) }
+intent("unmute", "unmute") { _x => Settings.mute(false) }
+intent(List("brightness", "brightness {n}"), "brightness [1-100] - screen light (laptops)") { n => Settings.brightness(n) }
+intent("displays", "displays - screen sizes") { _x => Settings.displays }
+intent("display {mode}", "display <WxH> - change resolution, e.g. display 1920x1080") { m => Settings.display(m) }
+intent(List("battery", "power status"), "battery - battery and mains") { _x => Settings.power }
+intent("set passphrase {secret}", "set passphrase <it> - the lock screen passphrase") { secret => Settings.setPassphrase(secret) }
+intent(List("lock", "lock screen"), "lock - lock the screen now") { _x => Settings.lock }
+intent(List("autolock", "autolock {t}"), "autolock [10 minutes|off] - lock when idle") { t => Settings.autolock(t) }
+intent("lock at start on", "lock at start on - start locked at every boot") { _x => Settings.lockAtStart(true) }
+intent("lock at start off", "lock at start off") { _x => Settings.lockAtStart(false) }
+intent(List("sleep", "suspend"), "sleep - suspend the computer (locks first if you set a passphrase)") { _x => Settings.sleep }
