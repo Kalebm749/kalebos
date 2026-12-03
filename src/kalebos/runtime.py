@@ -324,6 +324,10 @@ class Session:
             return [{'kind': 'text', 'text': value}] if value else []
         return [{'kind': 'text', 'text': show(value)}]
 
+    def submit_internal(self, text):
+        """Run an intent for an app without logging it as something you said."""
+        return self._dispatch(text)
+
     def submit(self, text):
         """Handle one line from the user. Returns a list of view dicts."""
         text = text.strip()
