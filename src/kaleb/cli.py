@@ -9,6 +9,7 @@ usage: kaleb [file.kb]      run a program
        kaleb --self file.kb   run it with the Kaleb-written Kaleb (lexer, parser and evaluator in Kaleb)
        kaleb --self2 file.kb  ... inside a second copy of itself (the fixed point; slow)
        kaleb -e 'code'      evaluate an expression
+       kaleb --version      print the version (from the VERSION file)
        kaleb                interactive REPL"""
 
 
@@ -50,6 +51,8 @@ def main(argv=None):
     try:
         if not argv:
             repl(it)
+        elif argv[0] in ('-V', '--version'):
+            print(f'kaleb {__version__}')
         elif argv[0] in ('-h', '--help'):
             print(USAGE % __version__)
         elif argv[0] in ('--self', '--self2') and len(argv) > 1:

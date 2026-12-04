@@ -11,7 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tag must match VERSION
-        run: test "v$(cat VERSION)" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != VERSION $(cat VERSION)"; exit 1; }
+        run: |
+          v="$(tr -d '[:space:]' < VERSION)"
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error title=Tag does not match VERSION::Tag '$GITHUB_REF_NAME' was pushed, but the VERSION file on that commit says '$v' (so the tag should be 'v$v'). To release ${GITHUB_REF_NAME#v}: set VERSION to ${GITHUB_REF_NAME#v}, commit, delete this tag and tag the new commit. To release $v: delete this tag and push 'v$v' instead. See docs/RELEASING.md#versioning."
+            exit 1
+          fi
+          echo "Releasing $v"
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "::error::VERSION '$v' is not MAJOR.MINOR.PATCH (see docs/RELEASING.md#versioning)"; exit 1; }
       - uses: actions/setup-python@v5
         with: {python-version: '3.12'}
       - run: python tests/run_tests.py
