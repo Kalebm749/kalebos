@@ -1493,14 +1493,16 @@ class App(tk.Tk):
 
 
 def _announce_ready(app):
-    """CI boots the ISO with `kalebos.selftest`; once the shell is up and has drawn, say so on the serial console."""
+    """CI boots the ISO with `kalebos.selftest`; once the shell is up and has drawn, tell the self-test service,
+    which reports it on the serial console (this user cannot write the serial port itself)."""
     try:
         with open('/proc/cmdline') as f:
             if 'kalebos.selftest' not in f.read():
                 return
         app.update_idletasks()
-        with open('/dev/ttyS0', 'w') as tty:
-            tty.write('KALEBOS-GUI-READY\n')
+        from .selftest import GUI_READY
+        with open(GUI_READY, 'w') as f:
+            f.write('ready\n')
     except OSError:
         pass
 

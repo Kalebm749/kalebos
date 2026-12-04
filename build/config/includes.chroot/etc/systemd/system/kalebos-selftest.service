@@ -6,9 +6,10 @@ After=multi-user.target
 [Service]
 Type=oneshot
 Environment=PYTHONPATH=/usr/lib/kalebos
-StandardOutput=file:/dev/ttyS0
-StandardError=file:/dev/ttyS0
-ExecStart=/usr/bin/python3 -m kalebos.selftest
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=900
+ExecStart=/usr/bin/python3 -m kalebos.selftest --serial /dev/ttyS0 --wait-gui 600
 
 [Install]
 WantedBy=multi-user.target
