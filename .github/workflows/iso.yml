@@ -23,7 +23,7 @@ jobs:
       # live-build's download cache: every .deb (base, chroot, binary, installer udebs) and the installer's kernel/initrd.
       # Not cache/bootstrap: that is a whole root filesystem, and a cache round trip as the runner user would change its
       # owners and drop setuid bits. Re-used within a week, so security updates are at most a week old.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             build/work/cache/packages.*
@@ -31,7 +31,7 @@ jobs:
           key: lb-${{ steps.week.outputs.week }}-${{ hashFiles('build/config/package-lists/**', 'build/build.sh') }}
           restore-keys: lb-${{ steps.week.outputs.week }}-
       # the builder container's own packages (live-build, xorriso, ...)
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: build/apt-cache
           key: builder-apt-${{ steps.week.outputs.week }}
