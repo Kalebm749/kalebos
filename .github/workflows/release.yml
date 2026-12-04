@@ -8,6 +8,7 @@ permissions:
 jobs:
   verify-tag:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Tag must match VERSION
@@ -27,6 +28,7 @@ jobs:
   publish:
     needs: [verify-tag, iso]
     runs-on: ubuntu-24.04
+    timeout-minutes: 30   # sign + upload ~1 GB; nothing here should take longer
     permissions:
       contents: write
       id-token: write
@@ -35,7 +37,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with: {name: iso, path: dist}
       - uses: sigstore/cosign-installer@v3
-      - run: sudo apt-get update && sudo apt-get install -y apt-utils
       - name: Package, checksum, sign
         run: |
           build/make-deb.sh

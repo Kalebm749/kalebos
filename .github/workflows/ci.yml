@@ -11,6 +11,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -26,7 +27,7 @@ jobs:
         run: PYTHONPATH=src python -m kalebos.selftest || true
   package:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y apt-utils
       - run: build/make-deb.sh && ls -l dist
