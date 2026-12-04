@@ -19,7 +19,7 @@ jobs:
           fi
           echo "Releasing $v"
           echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$' || { echo "::error::VERSION '$v' is not MAJOR.MINOR.PATCH (see docs/RELEASING.md#versioning)"; exit 1; }
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.12'}
       - run: python tests/run_tests.py
   iso:                       # runs alongside verify-tag; publish needs both
